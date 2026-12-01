@@ -1,4 +1,4 @@
-import { confirmedGradePlanAssignment, rememberGradePlanAssignments, flushConfirmedGrades, currentGradeOutbox } from "@/lib/grade-sync";
+import { confirmedGradePlanAssignment, rememberGradePlanAssignments, flushConfirmedGrades, currentGradeOutbox, refreshConfirmedGrades } from "@/lib/grade-sync";
 import type { PlanEffect } from "@/lib/grade-outbox";
 import { planCompletionDate } from "@/lib/plan-completion-date";
 import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
@@ -110,13 +110,13 @@ import {
   isScientificScoreOverridden,
   loadScientificConfig,
   loadScientificData,
-  repairScientificHalaqaProgram,
   SCIENTIFIC_GRADES_CHANGED_EVENT,
-  finalizeTeacherScientificDayScore,
-  setTeacherScientificDayScore,
+  resolveScientificScore,
   syncScientificScoresFromDayPatch,
   type ScientificFieldsConfig,
+  type ScientificGradeField,
   type ScientificGradesConfig,
+  type ScientificScoreCell,
 } from "@/lib/scientific-grades";
 
 const TeacherWeeklyTestsPanel = lazy(() =>
@@ -807,6 +807,7 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
   const isCurrentWeek = weekNum === calendar.currentWeekNumber;
   const todayKey = calendar.currentDayKey;
   const [activeDayKey, setActiveDayKey] = useState(todayKey);
+  const [bulkAttendanceBusy, setBulkAttendanceBusy] = useState(false);
   const compensationDayKey = useMemo(
     () => desktopCompensationDayKey(visibleDays.map((d) => d.key)),
     [visibleDays],
@@ -840,7 +841,6 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
   }, [halaqaId]);
 
   useEffect(() => {
-    repairScientificHalaqaProgram(halaqaId);
     return () => {
       if (sciRefreshTimerRef.current) clearTimeout(sciRefreshTimerRef.current);
     };
@@ -862,38 +862,45 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
     };
   }, [halaqaId, refreshSciData]);
 
-  const updateSciScore = (
+  const saveSciScore = async (
     studentId: string,
     dayKey: string,
-    field: "attendance" | "hifz" | "rabt" | "muraja",
+    field: ScientificGradeField,
     value: string,
+    expected: ScientificScoreCell,
   ) => {
-    if (closedDayKeys.has(dayKey)) return;
-    setTeacherScientificDayScore(halaqaId, studentId, weekNum, dayKey, field, value);
-    setSciData(loadScientificData(halaqaId));
-  };
-
-  const finalizeSciScore = (
-    studentId: string,
-    dayKey: string,
-    field: "attendance" | "hifz" | "rabt" | "muraja",
-    value: string,
-  ) => {
-    if (closedDayKeys.has(dayKey)) return;
-    const week = grades[studentId]?.[weekNum] ?? emptyWeek(workingKeysList);
-    const entry = dayEntryFor(week, dayKey, workingKeysList);
-    finalizeTeacherScientificDayScore(
-      halaqaId,
-      studentId,
-      weekNum,
-      dayKey,
-      field,
-      value,
-      entry,
-      sciConfig,
+    if (closedDayKeys.has(dayKey)) throw new Error("لا يمكن تعديل درجات يوم مغلق.");
+    const token = getToken();
+    await refreshConfirmedGrades();
+    const snapshot = currentGradeOutbox()?.snapshot();
+    if (!token || getToken() !== token || !snapshot?.calendar_context.known ||
+      snapshot.calendar_context.active_semester_id !== calendar.semester?.id) {
+      throw new Error("تغيّر الفصل أو جلسة التسجيل. أعد فتح الحلقة قبل الحفظ.");
+    }
+    const storedEntry = snapshot.value[studentId]?.[weekNum]?.days[dayKey];
+    const currentEntry = loadGrades()[studentId]?.[weekNum]?.days[dayKey];
+    if ((storedEntry?.[field] ?? "") !== (currentEntry?.[field] ?? "")) {
+      throw new Error("يلزم تأكيد تسجيل هذا البند قبل حفظ درجته.");
+    }
+    const { saveTeacherScientificScore } = await import("@/lib/cloud-sync");
+    await saveTeacherScientificScore(
+      { halaqaId, studentId, weekNum, dayKey, field }, expected, value, storedEntry ?? emptyDayEntry(),
     );
     setSciData(loadScientificData(halaqaId));
   };
+
+  const renderScientificInput = (studentId: string, dayKey: string, field: ScientificGradeField, entry: DayEntry) => (
+    <ScientificGradeInput
+      key={`${halaqaId}:${studentId}:${weekNum}:${dayKey}:${field}`}
+      cell={{
+        score: getScientificDayScore(sciData, studentId, weekNum, dayKey, field),
+        overridden: isScientificScoreOverridden(halaqaId, studentId, weekNum, dayKey, field),
+      }}
+      autoPreview={resolveScientificScore(sciConfig, field, entry)}
+      disabled={closedDayKeys.has(dayKey)}
+      onSave={(value, expected) => saveSciScore(studentId, dayKey, field, value, expected)}
+    />
+  );
 
   const highlightDay = (dayKey: string) => isCurrentWeek && dayKey === todayKey;
 
@@ -1186,44 +1193,63 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
     }
   };
 
-  const markAllPresentForDay = (dayKey: string) => {
+  const markAllPresentForDay = async (dayKey: string) => {
+    if (bulkAttendanceBusy) return;
     if (closedDayKeys.has(dayKey)) {
       toast.info("هذا اليوم إجازة أو خارج أيام العمل — لم يُعدَّل التسجيل");
       return;
     }
-    const g = loadGrades();
-    let updated = 0;
-    students.forEach((s) => {
-      if (!g[s.id]) g[s.id] = {};
-      if (!g[s.id][weekNum]) g[s.id][weekNum] = emptyWeek(workingKeysList);
-      const week = g[s.id][weekNum];
-      const prev = week.days[dayKey] ?? emptyDayEntry();
-      if (prev.attendance === "present") return;
-      const merged = mergeDayEntryPatch(prev, { attendance: "present" });
-      g[s.id][weekNum] = {
-        ...week,
-        days: { ...week.days, [dayKey]: merged },
-      };
-      if (!currentGradeOutbox()) syncScientificScoresFromDayPatch(
-        halaqaId,
-        s.id,
-        weekNum,
-        dayKey,
-        sciConfig,
-        { attendance: "present" },
-        merged,
+    setBulkAttendanceBusy(true);
+    const outbox = currentGradeOutbox();
+    try {
+      const context = outbox?.snapshot()?.calendar_context;
+      if (context?.known && context.active_semester_id !== calendar.semester?.id) {
+        throw new Error("تغيّر الفصل. أعد فتح الحلقة قبل تسجيل الحضور.");
+      }
+      const initial = loadGrades();
+      const unmarked = students.filter((s) => initial[s.id]?.[weekNum]?.days[dayKey]?.attendance !== "present");
+      // The preparation endpoint accepts at most 100 changed cells per operation.
+      for (let start = 0; start < unmarked.length; start += 100) {
+        const next = { ...loadGrades() };
+        for (const { id } of unmarked.slice(start, start + 100)) {
+          const week = next[id]?.[weekNum] ?? emptyWeek(workingKeysList);
+          const merged = mergeDayEntryPatch(week.days[dayKey] ?? emptyDayEntry(), { attendance: "present" });
+          next[id] = {
+            ...next[id],
+            [weekNum]: { ...week, days: { ...week.days, [dayKey]: merged } },
+          };
+          if (!outbox) syncScientificScoresFromDayPatch(
+            halaqaId, id, weekNum, dayKey, sciConfig, { attendance: "present" }, merged,
+          );
+        }
+        saveGrades(next);
+        setGrades(loadGrades());
+      }
+      if (outbox) {
+        await flushConfirmedGrades();
+        const current = currentGradeOutbox();
+        if (current?.prefix !== outbox.prefix) throw new Error("تغيّرت جلسة التحضير.");
+        const confirmed = current.snapshot()?.value;
+        const confirmedCount = students.filter(
+          ({ id }) => confirmed?.[id]?.[weekNum]?.days[dayKey]?.attendance === "present",
+        ).length;
+        if (confirmedCount !== students.length) {
+          toast.error(`تأكد حضور ${confirmedCount} من ${students.length} طالب. راجع التسجيلات المعلّقة.`);
+          return;
+        }
+      }
+      const dayLabel = DAYS.find((d) => d.key === dayKey)?.label ?? dayKey;
+      toast.success(
+        unmarked.length > 0
+          ? `حُضّر ${unmarked.length} طالب — ${dayLabel}`
+          : `جميع الطلاب مسجّلون حاضرين — ${dayLabel}`,
       );
-      updated++;
-    });
-    setGrades(g);
-    saveGrades(g, { sync: "immediate" });
-    refreshSciData();
-    const dayLabel = DAYS.find((d) => d.key === dayKey)?.label ?? dayKey;
-    toast.success(
-      updated > 0
-        ? `حُضّر ${updated} طالب — ${dayLabel}`
-        : `جميع الطلاب مسجّلون حاضرين — ${dayLabel}`,
-    );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "لم يتأكد حفظ التحضير.");
+    } finally {
+      refreshSciData();
+      setBulkAttendanceBusy(false);
+    }
   };
 
   const bulkPresentBtn = (dayKey: string) => (
@@ -1232,8 +1258,9 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
     ) : (
     <button
       type="button"
-      onClick={() => markAllPresentForDay(dayKey)}
-      className="w-full mb-1 px-1 py-0.5 rounded bg-success/15 text-success border border-success/30 text-[10px] font-bold hover:bg-success/25 leading-tight"
+      onClick={() => void markAllPresentForDay(dayKey)}
+      disabled={bulkAttendanceBusy}
+      className="w-full mb-1 px-1 py-0.5 rounded bg-success/15 text-success border border-success/30 text-[10px] font-bold hover:bg-success/25 leading-tight disabled:opacity-50"
       title="تحضير حضور جميع الطلاب"
     >
       حضّر الكل
@@ -1320,7 +1347,6 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
           onSciConfigChange={handleSciConfigChange}
           sciVisible={sciCtx.visible}
           sciFields={sciCtx.fields}
-          sciData={sciData}
           halaqaId={halaqaId}
           halaqa={halaqa}
           halaqaSemesterPct={halaqaSemesterPct}
@@ -1343,12 +1369,12 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
           onOpenPlanSheet={(s) => void openPlanSheet(s)}
           onShowAssign={() => setShowAssign(true)}
           onUpdateDay={updateDay}
-          onUpdateSciScore={updateSciScore}
-          onFinalizeSciScore={finalizeSciScore}
+          renderScientificInput={renderScientificInput}
           onPlanHifz={(s, dayKey, value) => void handlePlanHifz(s, dayKey, value)}
           onPlanPassFail={(s, dayKey, task, value) => void handlePlanPassFail(s, dayKey, task, value)}
           onCompensationChange={(s, dayKey, faces) => void handleDayCompensationChange(s, dayKey, faces)}
-          onMarkAllPresent={markAllPresentForDay}
+          onMarkAllPresent={(dayKey) => void markAllPresentForDay(dayKey)}
+          bulkAttendanceBusy={bulkAttendanceBusy}
         />
       ) : (
         <>
@@ -1660,12 +1686,7 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
                       </td>
                       {sciCtx.visible && sciCtx.fields.attendance && (
                         <td className={dayCellClass(d.key, GRADE_CELL_W.scientific)}>
-                          <ScientificGradeInput
-                            value={getScientificDayScore(sciData, s.id, weekNum, d.key, "attendance")}
-                            overridden={isScientificScoreOverridden(halaqaId, s.id, weekNum, d.key, "attendance")}
-                            onChange={(v) => updateSciScore(s.id, d.key, "attendance", v)}
-                            onBlur={(v) => finalizeSciScore(s.id, d.key, "attendance", v)}
-                          />
+                          {renderScientificInput(s.id, d.key, "attendance", e)}
                         </td>
                       )}
                       <td className={dayCellClass(d.key, GRADE_CELL_W.hifz)}>
@@ -1682,12 +1703,7 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
                       </td>
                       {sciCtx.visible && sciCtx.fields.hifz && (
                         <td className={dayCellClass(d.key, GRADE_CELL_W.scientific)}>
-                          <ScientificGradeInput
-                            value={getScientificDayScore(sciData, s.id, weekNum, d.key, "hifz")}
-                            overridden={isScientificScoreOverridden(halaqaId, s.id, weekNum, d.key, "hifz")}
-                            onChange={(v) => updateSciScore(s.id, d.key, "hifz", v)}
-                            onBlur={(v) => finalizeSciScore(s.id, d.key, "hifz", v)}
-                          />
+                          {renderScientificInput(s.id, d.key, "hifz", e)}
                         </td>
                       )}
                       <td className={dayCellClass(d.key, GRADE_CELL_W.pf)}>
@@ -1704,12 +1720,7 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
                       </td>
                       {sciCtx.visible && sciCtx.fields.rabt && (
                         <td className={dayCellClass(d.key, GRADE_CELL_W.scientific)}>
-                          <ScientificGradeInput
-                            value={getScientificDayScore(sciData, s.id, weekNum, d.key, "rabt")}
-                            overridden={isScientificScoreOverridden(halaqaId, s.id, weekNum, d.key, "rabt")}
-                            onChange={(v) => updateSciScore(s.id, d.key, "rabt", v)}
-                            onBlur={(v) => finalizeSciScore(s.id, d.key, "rabt", v)}
-                          />
+                          {renderScientificInput(s.id, d.key, "rabt", e)}
                         </td>
                       )}
                       <td className={dayCellClass(d.key, GRADE_CELL_W.pf)}>
@@ -1726,12 +1737,7 @@ function WeekTable({ halaqaId, weekNum, calendar, onWeekChange, isTalqeen, viewe
                       </td>
                       {sciCtx.visible && sciCtx.fields.muraja && (
                         <td className={dayCellClass(d.key, GRADE_CELL_W.scientific)}>
-                          <ScientificGradeInput
-                            value={getScientificDayScore(sciData, s.id, weekNum, d.key, "muraja")}
-                            overridden={isScientificScoreOverridden(halaqaId, s.id, weekNum, d.key, "muraja")}
-                            onChange={(v) => updateSciScore(s.id, d.key, "muraja", v)}
-                            onBlur={(v) => finalizeSciScore(s.id, d.key, "muraja", v)}
-                          />
+                          {renderScientificInput(s.id, d.key, "muraja", e)}
                         </td>
                       )}
                       {compensationPerDay && (

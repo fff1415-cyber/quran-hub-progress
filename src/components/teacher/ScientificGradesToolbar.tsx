@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, FlaskConical, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -307,34 +307,71 @@ export function ScientificGradesToolbar({ halaqaId, onConfigChange }: Props) {
 }
 
 export function ScientificGradeInput({
-  value,
-  onChange,
-  onBlur,
+  cell,
+  autoPreview,
+  onSave,
   disabled,
-  overridden,
 }: {
-  value: string;
-  onChange: (v: string) => void;
-  onBlur?: (value: string) => void;
+  cell: import("@/lib/scientific-grades").ScientificScoreCell;
+  autoPreview: string;
+  onSave: (value: string, expected: import("@/lib/scientific-grades").ScientificScoreCell) => Promise<void>;
   disabled?: boolean;
-  overridden?: boolean;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [status, setStatus] = useState<"idle" | "saving" | "error">("idle");
+  const expected = useRef<typeof cell | null>(null);
+  const preview = !cell.score && !cell.overridden ? autoPreview : "";
+  const clearDraft = () => {
+    expected.current = null;
+    setDraft(null);
+    setStatus("idle");
+  };
+  const save = async () => {
+    if (draft === null || !expected.current || status === "saving") return;
+    if (draft === expected.current.score && status !== "error") {
+      clearDraft();
+      return;
+    }
+    setStatus("saving");
+    try {
+      await onSave(draft, expected.current);
+      clearDraft();
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status === 409) clearDraft();
+      else setStatus("error");
+      toast.error(error instanceof Error ? error.message : "لم يتأكد حفظ الدرجة.");
+    }
+  };
   return (
     <input
       type="text"
       inputMode="decimal"
-      value={value}
-      disabled={disabled}
+      value={draft ?? cell.score}
+      disabled={disabled || status === "saving"}
+      aria-busy={status === "saving"}
+      aria-invalid={status === "error"}
       onChange={(e) => {
-        const v = e.target.value;
-        if (v === "" || /^-?\d*\.?\d*$/.test(v)) onChange(v);
+        const value = e.target.value.replace(/[٠-٩۰-۹]/g, (digit) =>
+          String("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹".indexOf(digit) % 10)).replace(/[٫,]/g, ".");
+        if (!/^-?\d*\.?\d*$/.test(value)) return;
+        expected.current ??= cell;
+        setDraft(value);
+        setStatus("idle");
       }}
-      onBlur={(e) => onBlur?.(e.target.value)}
-      placeholder="—"
-      title={overridden ? "درجة معدّلة يدوياً — عدّل أو امسح ثم اخرج من الحقل للعودة للدرجة التلقائية" : "درجة تلقائية — يمكن التعديل"}
+      onBlur={() => void save()}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Escape") clearDraft();
+      }}
+      placeholder={draft === null ? preview || "—" : "—"}
+      title={status === "error" ? "لم يتأكد الحفظ — أعد المحاولة أو اضغط Esc لإلغاء التعديل"
+        : preview ? "الدرجة التلقائية المتوقعة — بانتظار تأكيد الحفظ"
+        : cell.overridden ? "درجة معدّلة يدوياً — عدّل أو امسح ثم اخرج من الحقل للعودة للدرجة التلقائية"
+        : "درجة تلقائية — يمكن التعديل"}
       className={cn(
         "w-full min-w-0 max-w-[44px] mx-auto px-0.5 py-1 text-center text-xs rounded border focus:outline-none disabled:opacity-50",
-        overridden
+        status === "error" && "border-destructive",
+        cell.overridden
           ? "border-warning/50 bg-warning/10 focus:border-warning"
           : "border-primary/30 bg-primary/5 focus:border-primary",
       )}

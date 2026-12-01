@@ -15,14 +15,12 @@ import { formatWeekOptionLabel, getSelectableWeeks, isWeekDayClosed } from "@/li
 import { studentWeekOverallPercentage } from "@/lib/semester-grading";
 import { AttSelect, CompensationSelect } from "@/components/plans/TeacherGradeInputs";
 import { PlanAwareTaskCell } from "@/components/plans/PlanAwareTaskCell";
-import { ScientificGradeInput, ScientificGradesToolbar } from "@/components/teacher/ScientificGradesToolbar";
+import { ScientificGradesToolbar } from "@/components/teacher/ScientificGradesToolbar";
 import { SemesterBreakdownPopover } from "@/components/teacher/SemesterBreakdownPopover";
-import {
-  getScientificDayScore,
-  isScientificScoreOverridden,
-  type ScientificFieldsConfig,
-  type ScientificGradesConfig,
-  type ScientificGradesDataStore,
+import type {
+  ScientificFieldsConfig,
+  ScientificGradeField,
+  ScientificGradesConfig,
 } from "@/lib/scientific-grades";
 import type { Halaqa } from "@/lib/mock-data";
 import { assignmentLabel, gradeViewerSectionLabel, resolveAssistantCode, shouldShowGradeViewerDivider } from "@/lib/halaqa-assistants";
@@ -58,7 +56,6 @@ type Props = {
   onSciConfigChange: (cfg: ScientificGradesConfig) => void;
   sciVisible: boolean;
   sciFields: ScientificFieldsConfig;
-  sciData: ScientificGradesDataStore[string];
   halaqaId: number;
   halaqa?: Halaqa;
   halaqaSemesterPct: number;
@@ -81,22 +78,17 @@ type Props = {
   onOpenPlanSheet: (s: Student) => void;
   onShowAssign: () => void;
   onUpdateDay: (studentId: string, dayKey: string, patch: Partial<DayEntry>) => void;
-  onUpdateSciScore: (
+  renderScientificInput: (
     studentId: string,
     dayKey: string,
-    field: "attendance" | "hifz" | "rabt" | "muraja",
-    value: string,
-  ) => void;
-  onFinalizeSciScore: (
-    studentId: string,
-    dayKey: string,
-    field: "attendance" | "hifz" | "rabt" | "muraja",
-    value: string,
-  ) => void;
+    field: ScientificGradeField,
+    entry: DayEntry,
+  ) => ReactNode;
   onPlanHifz: (s: Student, dayKey: string, value: import("@/lib/mock-data").HifzValue) => void;
   onPlanPassFail: (s: Student, dayKey: string, task: "rabt" | "muraja", value: "pass" | "fail" | "") => void;
   onCompensationChange: (s: Student, dayKey: string, faces: number) => void;
   onMarkAllPresent: (dayKey: string) => void;
+  bulkAttendanceBusy: boolean;
 };
 
 function pctClass(pct: number): string {
@@ -166,7 +158,6 @@ export function TeacherMobileDayBoard({
   onSciConfigChange,
   sciVisible,
   sciFields,
-  sciData,
   halaqaId,
   halaqa,
   showTransferButton,
@@ -188,30 +179,18 @@ export function TeacherMobileDayBoard({
   onOpenPlanSheet,
   onShowAssign,
   onUpdateDay,
-  onUpdateSciScore,
-  onFinalizeSciScore,
+  renderScientificInput,
   onPlanHifz,
   onPlanPassFail,
   onCompensationChange,
   onMarkAllPresent,
+  bulkAttendanceBusy,
 }: Props) {
   const selectableWeeks = getSelectableWeeks(calendar);
   const dayLabel = DAYS.find((d) => d.key === activeDayKey)?.label ?? activeDayKey;
   const showSciRow =
     sciVisible &&
     (sciFields.attendance || sciFields.hifz || sciFields.rabt || sciFields.muraja);
-
-  const sciInput = (
-    field: "attendance" | "hifz" | "rabt" | "muraja",
-    studentId: string,
-  ) => (
-    <ScientificGradeInput
-      value={getScientificDayScore(sciData, studentId, weekNum, activeDayKey, field)}
-      overridden={isScientificScoreOverridden(halaqaId, studentId, weekNum, activeDayKey, field)}
-      onChange={(v) => onUpdateSciScore(studentId, activeDayKey, field, v)}
-      onBlur={(v) => onFinalizeSciScore(studentId, activeDayKey, field, v)}
-    />
-  );
 
   return (
     <div className="space-y-2">
@@ -233,7 +212,7 @@ export function TeacherMobileDayBoard({
             <button
               type="button"
               onClick={() => onMarkAllPresent(activeDayKey)}
-              disabled={isWeekDayClosed(calendar, weekNum, activeDayKey)}
+              disabled={bulkAttendanceBusy || isWeekDayClosed(calendar, weekNum, activeDayKey)}
               className="shrink-0 h-9 px-2.5 rounded-lg bg-success/15 text-success border border-success/30 text-[11px] font-bold disabled:opacity-40 disabled:pointer-events-none"
             >
               حضّر الكل
@@ -472,7 +451,7 @@ export function TeacherMobileDayBoard({
                       <TaskColumn
                         label="حضور"
                         cellClassName="bg-transparent border-transparent p-0"
-                        sci={showSciRow && sciFields.attendance ? sciInput("attendance", s.id) : undefined}
+                        sci={showSciRow && sciFields.attendance ? renderScientificInput(s.id, activeDayKey, "attendance", e) : undefined}
                       >
                         <AttSelect
                           value={e.attendance}
@@ -492,7 +471,7 @@ export function TeacherMobileDayBoard({
                       <TaskColumn
                         label="حضور"
                         cellClassName="bg-transparent border-transparent p-0"
-                        sci={showSciRow && sciFields.attendance ? sciInput("attendance", s.id) : undefined}
+                        sci={showSciRow && sciFields.attendance ? renderScientificInput(s.id, activeDayKey, "attendance", e) : undefined}
                       >
                         <AttSelect
                           value={e.attendance}
@@ -501,7 +480,7 @@ export function TeacherMobileDayBoard({
                       </TaskColumn>
                       <TaskColumn
                         label="حفظ"
-                        sci={showSciRow && sciFields.hifz ? sciInput("hifz", s.id) : undefined}
+                        sci={showSciRow && sciFields.hifz ? renderScientificInput(s.id, activeDayKey, "hifz", e) : undefined}
                       >
                         <PlanAwareTaskCell
                           student={s}
@@ -516,7 +495,7 @@ export function TeacherMobileDayBoard({
                       </TaskColumn>
                       <TaskColumn
                         label="ربط"
-                        sci={showSciRow && sciFields.rabt ? sciInput("rabt", s.id) : undefined}
+                        sci={showSciRow && sciFields.rabt ? renderScientificInput(s.id, activeDayKey, "rabt", e) : undefined}
                       >
                         <PlanAwareTaskCell
                           student={s}
@@ -531,7 +510,7 @@ export function TeacherMobileDayBoard({
                       </TaskColumn>
                       <TaskColumn
                         label="مراجعة"
-                        sci={showSciRow && sciFields.muraja ? sciInput("muraja", s.id) : undefined}
+                        sci={showSciRow && sciFields.muraja ? renderScientificInput(s.id, activeDayKey, "muraja", e) : undefined}
                       >
                         <PlanAwareTaskCell
                           student={s}

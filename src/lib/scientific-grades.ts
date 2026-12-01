@@ -33,6 +33,15 @@ export type ScientificGradesConfig = {
 
 export type ScientificDayScores = Partial<Record<ScientificGradeField, string>>;
 
+export type ScientificScoreCell = { score: string; overridden: boolean };
+export type ScientificScoreLocation = {
+  halaqaId: number;
+  studentId: string;
+  weekNum: number;
+  dayKey: string;
+  field: ScientificGradeField;
+};
+
 /** halaqaId → studentId → weekNum → dayKey → scores */
 export type ScientificGradesDataStore = Record<
   string,
@@ -41,7 +50,7 @@ export type ScientificGradesDataStore = Record<
 
 export type ScientificOverrideStore = Record<
   string,
-  Record<string, Record<number, Record<string, Partial<Record<ScientificGradeField, true>>>>>
+  Record<string, Record<number, Record<string, Partial<Record<ScientificGradeField, boolean>>>>>
 >;
 
 export type ScientificGradesStore = {
@@ -302,15 +311,6 @@ export function isScientificProgramEnabled(config: ScientificGradesConfig): bool
   return !!config.visible && enabledScientificFields(config.fields).length > 0;
 }
 
-/** Ensure halaqa program registry matches enabled scientific config (self-heal after cloud sync). */
-export function repairScientificHalaqaProgram(halaqaId: number): ScientificGradesConfig {
-  const cfg = loadScientificConfig(halaqaId);
-  if (isScientificProgramEnabled(cfg)) {
-    ensureScientificHalaqaProgram(halaqaId, enabledScientificFields(cfg.fields));
-  }
-  return cfg;
-}
-
 export function parseScientificScore(raw: string | undefined): number | null {
   if (raw === undefined || raw.trim() === "") return null;
   const n = Number.parseFloat(raw.replace(",", ".").trim());
@@ -325,13 +325,6 @@ export function getScientificDayScore(
   field: ScientificGradeField,
 ): string {
   return data[studentId]?.[weekNum]?.[dayKey]?.[field] ?? "";
-}
-
-function halaqaOverrideRoot(store: ScientificGradesStore, halaqaId: number) {
-  const key = String(halaqaId);
-  if (!store.overrides) store.overrides = {};
-  if (!store.overrides[key]) store.overrides[key] = {};
-  return store.overrides[key];
 }
 
 function halaqaDataRoot(store: ScientificGradesStore, halaqaId: number) {
@@ -421,33 +414,6 @@ export function clearScientificScoreOverride(
 ): void {
   const store = loadScientificGradesStore();
   if (!clearScientificScoreOverrideInStore(store, halaqaId, studentId, weekNum, dayKey, field)) return;
-  saveScientificGradesStore(store);
-}
-
-function setScientificScoreOverrideInStore(
-  store: ScientificGradesStore,
-  halaqaId: number,
-  studentId: string,
-  weekNum: number,
-  dayKey: string,
-  field: ScientificGradeField,
-): void {
-  const halaqaOverrides = halaqaOverrideRoot(store, halaqaId);
-  if (!halaqaOverrides[studentId]) halaqaOverrides[studentId] = {};
-  if (!halaqaOverrides[studentId][weekNum]) halaqaOverrides[studentId][weekNum] = {};
-  if (!halaqaOverrides[studentId][weekNum][dayKey]) halaqaOverrides[studentId][weekNum][dayKey] = {};
-  halaqaOverrides[studentId][weekNum][dayKey][field] = true;
-}
-
-function setScientificScoreOverride(
-  halaqaId: number,
-  studentId: string,
-  weekNum: number,
-  dayKey: string,
-  field: ScientificGradeField,
-): void {
-  const store = loadScientificGradesStore();
-  setScientificScoreOverrideInStore(store, halaqaId, studentId, weekNum, dayKey, field);
   saveScientificGradesStore(store);
 }
 
@@ -667,68 +633,52 @@ export function backfillMissingScientificScoresForHalaqa(
   return changed;
 }
 
-export function setScientificDayScore(
-  halaqaId: number,
-  studentId: string,
-  weekNum: number,
-  dayKey: string,
-  field: ScientificGradeField,
-  value: string,
-) {
-  const store = loadScientificGradesStore();
-  const data = halaqaDataRoot(store, halaqaId);
-  if (!writeScientificDayScoreInPlace(data, studentId, weekNum, dayKey, field, value)) return;
-  saveScientificGradesStore(store);
+export function readScientificScoreCell(
+  store: ScientificGradesStore,
+  { halaqaId, studentId, weekNum, dayKey, field }: ScientificScoreLocation,
+): ScientificScoreCell {
+  return {
+    score: getScientificDayScore(store.data?.[String(halaqaId)] ?? {}, studentId, weekNum, dayKey, field),
+    overridden: isScientificScoreOverriddenInStore(store, halaqaId, studentId, weekNum, dayKey, field),
+  };
 }
 
-/** Teacher manual score edit — preserved until prep changes or manager re-applies defaults. */
-export function setTeacherScientificDayScore(
-  halaqaId: number,
-  studentId: string,
-  weekNum: number,
-  dayKey: string,
-  field: ScientificGradeField,
-  value: string,
+export function writeScientificScoreCell(
+  store: ScientificGradesStore,
+  { halaqaId, studentId, weekNum, dayKey, field }: ScientificScoreLocation,
+  { score, overridden }: ScientificScoreCell,
 ): void {
-  setScientificDayScore(halaqaId, studentId, weekNum, dayKey, field, value);
-  // Mark overridden even when clearing — prevents auto-backfill from refilling while retyping.
-  setScientificScoreOverride(halaqaId, studentId, weekNum, dayKey, field);
+  const group = String(halaqaId);
+  // The PHP store may return legacy empty arrays at any level.
+  store.data = { ...store.data };
+  const students = store.data[group] = { ...store.data[group] };
+  const weeks = students[studentId] = { ...students[studentId] };
+  const days = weeks[weekNum] = { ...weeks[weekNum] };
+  days[dayKey] = { ...days[dayKey], [field]: score };
+
+  // A reset must also replace an old override on clients merging cached scores.
+  store.overrides = { ...store.overrides };
+  const overrides = store.overrides[group] = { ...store.overrides[group] };
+  const overrideWeeks = overrides[studentId] = { ...overrides[studentId] };
+  const overrideDays = overrideWeeks[weekNum] = { ...overrideWeeks[weekNum] };
+  overrideDays[dayKey] = { ...overrideDays[dayKey], [field]: overridden };
 }
 
-/**
- * After the teacher finishes editing a cell: keep custom scores, or revert to auto when empty
- * or identical to the default score from prep + teacher config.
- */
-export function finalizeTeacherScientificDayScore(
-  halaqaId: number,
-  studentId: string,
-  weekNum: number,
-  dayKey: string,
-  field: ScientificGradeField,
+export function resolveScientificScoreEdit(
+  store: ScientificGradesStore,
+  { halaqaId, field }: ScientificScoreLocation,
   value: string,
   entry: DayEntry,
-  config: ScientificGradesConfig = loadScientificConfig(halaqaId),
-): void {
-  const auto = resolveScientificScore(config, field, entry).trim();
-  const trimmed = value.trim();
-
-  if (trimmed !== "" && trimmed !== auto) {
-    setTeacherScientificDayScore(halaqaId, studentId, weekNum, dayKey, field, trimmed);
-    return;
+): ScientificScoreCell {
+  const config = store.configs[String(halaqaId)];
+  if (!config?.fields[field]) throw new Error("توقّف هذا البند في إعدادات البرنامج العلمي.");
+  const auto = resolveScientificScore({ ...config, defaultScores: normalizeDefaultScores(config.defaultScores) }, field, entry);
+  const score = value.trim();
+  if (score && (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(score) || !Number.isFinite(Number(score)))) {
+    throw new Error("أدخل درجة رقمية صحيحة.");
   }
-
-  const store = loadScientificGradesStore();
-  const overrideCleared = clearScientificScoreOverrideInStore(
-    store,
-    halaqaId,
-    studentId,
-    weekNum,
-    dayKey,
-    field,
-  );
-  const data = halaqaDataRoot(store, halaqaId);
-  const dataChanged = writeScientificDayScoreInPlace(data, studentId, weekNum, dayKey, field, auto);
-  if (overrideCleared || dataChanged) saveScientificGradesStore(store);
+  if (!score || (auto !== "" && Number(score) === Number(auto))) return { score: auto, overridden: false };
+  return { score, overridden: true };
 }
 
 export type ScientificWeekTotals = Record<ScientificGradeField, number> & { total: number };

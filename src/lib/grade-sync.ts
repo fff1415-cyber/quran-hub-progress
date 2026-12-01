@@ -39,7 +39,18 @@ export function confirmedGradePlanAssignment(student: string): string {
 }
 let serial: Promise<unknown> = Promise.resolve();
 function enqueue<T>(run: () => Promise<T>): Promise<T> { const next = serial.then(run, run); serial = next.catch(() => undefined); return next; }
-async function read(session: NonNullable<ReturnType<typeof identity>>, box: GradeOutbox) {
+let scientificRead: { token: string; cursor: string | undefined; at: number } | undefined;
+async function refreshScientific(token: string, cursor: string | undefined) {
+  try {
+    const cloud = await import("./cloud-sync");
+    await cloud.refreshScientificFromCloud(token);
+    if (getToken() === token) scientificRead = { token, cursor, at: Date.now() };
+  } catch {
+    // Retry from the teacher's next active poll. A failed read cannot undo the grade receipt.
+    scientificRead = undefined;
+  }
+}
+async function read(session: NonNullable<ReturnType<typeof identity>>, box: GradeOutbox, pollScientific = false) {
   await box.hydrate();
   const snapshot = await secureGradeSnapshot(session.token, box.snapshot()?.cursor);
   if (identity()?.scope !== session.scope || getToken() !== session.token) throw Error("تغيّرت الجلسة؛ لم تُطبّق استجابة حساب سابق");
@@ -49,18 +60,22 @@ async function read(session: NonNullable<ReturnType<typeof identity>>, box: Grad
     if (snapshot.protocol !== 1 || !cached || snapshot.cursor !== cached.cursor) throw Error("لم يؤكد الخادم نسخة الدرجات");
     if (box.drafts().some(d => d.status === "confirmed" && !d.observed)) box.accept(cached);
     else box.reconcile(cached);
+    if (pollScientific && (scientificRead?.token !== session.token ||
+      scientificRead.cursor !== snapshot.cursor || Date.now() - scientificRead.at >= 45_000)) {
+      await refreshScientific(session.token, snapshot.cursor);
+    }
     return box.view({});
   }
   box.accept(snapshot);
   // Preparation and its scientific projection commit together. Read both before
   // refreshing the program totals; a failed read cannot undo the grade receipt.
-  await import("./cloud-sync").then((cloud) => cloud.refreshScientificFromCloud(session.token)).catch(() => undefined);
+  await refreshScientific(session.token, snapshot.cursor);
   return box.view({});
 }
-export function refreshConfirmedGrades(): Promise<GradesStore> {
+export function refreshConfirmedGrades(options?: { pollScientific?: boolean }): Promise<GradesStore> {
   const session = identity(), box = currentGradeOutbox();
   if (!session || !box) return Promise.reject(Error("يلزم تسجيل الدخول لتأكيد الدرجات"));
-  return enqueue(() => read(session, box));
+  return enqueue(() => read(session, box, options?.pollScientific));
 }
 export function flushConfirmedGrades(): Promise<GradesStore> {
   const session = identity(), box = currentGradeOutbox();

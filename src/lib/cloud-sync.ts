@@ -1,6 +1,7 @@
 import { flushConfirmedGrades, refreshConfirmedGrades } from "./grade-sync";
 // Cloud sync layer — all data via Hostinger PHP API
-import type { GradesStore, Halaqa, LatePermission, MessageTemplateKey, SardHistoryItem, SardQueueItem, Student } from "./mock-data";
+import type { DayEntry, GradesStore, Halaqa, LatePermission, MessageTemplateKey, SardHistoryItem, SardQueueItem, Student } from "./mock-data";
+import type { ScientificScoreCell, ScientificScoreLocation } from "./scientific-grades";
 import {
   saveHalaqat,
   saveLatePermissions,
@@ -501,7 +502,7 @@ export async function pushMergedGrades(_local: GradesStore): Promise<GradesStore
 }
 
 export async function pullMergedGrades(): Promise<GradesStore | null> {
-  return getToken() ? refreshConfirmedGrades() : null;
+  return getToken() ? refreshConfirmedGrades({ pollScientific: true }) : null;
 }
 
 let scientificPushQueue: Promise<unknown> = Promise.resolve();
@@ -552,6 +553,58 @@ export function pushScientificConfig(halaqaId: number, settings: import("./scien
       throw new Error("لم تتطابق نقاط المعلم مع القراءة المؤكدة من الخادم؛ بقيت الإعدادات في نافذة التحرير للتحقق قبل إعادة الحفظ.");
     }
     scientificConfigGeneration++;
+  });
+}
+
+export function saveTeacherScientificScore(
+  location: ScientificScoreLocation,
+  expected: ScientificScoreCell,
+  value: string,
+  entry: DayEntry,
+) {
+  const token = tokenOrThrow();
+  return enqueueScientificSave(async () => {
+    const {
+      loadScientificGradesStore, mergeScientificGradesStores, readScientificScoreCell,
+      resolveScientificScoreEdit, saveScientificGradesStore, writeScientificScoreCell,
+    } = await import("./scientific-grades");
+    const { value: cloud, revision } = await readScientificStore(token);
+    if (getToken() !== token) throw new Error("تغيّرت جلسة حفظ الدرجات العلمية.");
+    const current = readScientificScoreCell(cloud, location);
+    const next = resolveScientificScoreEdit(cloud, location, value, entry);
+    const same = (a: ScientificScoreCell, b: ScientificScoreCell) =>
+      a.score === b.score && a.overridden === b.overridden;
+    const cacheConfirmed = (confirmed: typeof cloud) => {
+      if (getToken() !== token) throw new Error("تغيّرت جلسة حفظ الدرجات العلمية.");
+      const merged = mergeScientificGradesStores(loadScientificGradesStore(), confirmed);
+      merged.configs = confirmed.configs ?? {};
+      writeScientificScoreCell(merged, location, readScientificScoreCell(confirmed, location));
+      scientificDataGeneration++;
+      saveScientificGradesStore(merged, { sync: false });
+    };
+
+    if (same(current, next)) {
+      cacheConfirmed(cloud);
+      return;
+    }
+    if (!same(current, expected)) {
+      cacheConfirmed(cloud);
+      throw Object.assign(new Error("تغيّرت الدرجة أثناء التحرير. راجع القيمة المحفوظة قبل إعادة التعديل."), { status: 409 });
+    }
+    // Send only this edit on top of the latest server revision. Other cached cells are never uploaded here.
+    writeScientificScoreCell(cloud, location, next);
+    const result = await secureSaveScientificStore(token, revision, cloud).catch(async (error: unknown) => {
+      if ((error as { status?: number } | null)?.status === 409) {
+        await readScientificStore(token).then(({ value }) => cacheConfirmed(value)).catch(() => undefined);
+      }
+      throw error;
+    });
+    if (!result.ok || getToken() !== token) throw new Error("لم يتأكد حفظ الدرجة لهذه الجلسة.");
+    const { value: confirmed } = await readScientificStore(token);
+    cacheConfirmed(confirmed);
+    if (!same(readScientificScoreCell(confirmed, location), next)) {
+      throw Object.assign(new Error("تغيّرت الدرجة بعد الحفظ. راجع القيمة المحفوظة."), { status: 409 });
+    }
   });
 }
 
