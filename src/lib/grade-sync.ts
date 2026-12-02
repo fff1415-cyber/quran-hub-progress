@@ -4,6 +4,7 @@ import type { GradesStore } from "./mock-data";
 import { decodeAuthTokenPayload, getToken } from "./auth-session";
 import { secureGradeSnapshot, secureGradeOperation } from "./secure-data.functions";
 export const GRADE_SAVE_EVENT = "qhp-grade-save-status";
+export const SCIENTIFIC_REFRESH_NEEDED_EVENT = "qhp-scientific-refresh-needed";
 let localSaveError: { scope: string; message: string } | null = null;
 const planAssignments = new Map<string, Record<string, string>>();
 function notify() { if (typeof window !== "undefined") { window.dispatchEvent(new Event(GRADE_SAVE_EVENT)); window.dispatchEvent(new Event("qs-grades-changed")); } }
@@ -39,6 +40,11 @@ export function confirmedGradePlanAssignment(student: string): string {
 }
 let serial: Promise<unknown> = Promise.resolve();
 function enqueue<T>(run: () => Promise<T>): Promise<T> { const next = serial.then(run, run); serial = next.catch(() => undefined); return next; }
+function notifyScientificRefreshNeeded(token: string) {
+  if (typeof window !== "undefined" && getToken() === token) {
+    window.dispatchEvent(new Event(SCIENTIFIC_REFRESH_NEEDED_EVENT));
+  }
+}
 let scientificRead: { token: string; cursor: string | undefined; at: number } | undefined;
 async function refreshScientific(token: string, cursor: string | undefined) {
   try {
@@ -46,8 +52,9 @@ async function refreshScientific(token: string, cursor: string | undefined) {
     await cloud.refreshScientificFromCloud(token);
     if (getToken() === token) scientificRead = { token, cursor, at: Date.now() };
   } catch {
-    // Retry from the teacher's next active poll. A failed read cannot undo the grade receipt.
+    // The programs tab may already be open and the preparation poll unmounted.
     scientificRead = undefined;
+    notifyScientificRefreshNeeded(token);
   }
 }
 async function read(session: NonNullable<ReturnType<typeof identity>>, box: GradeOutbox, pollScientific = false) {
@@ -84,9 +91,23 @@ export function flushConfirmedGrades(): Promise<GradesStore> {
     await box.hydrate();
     const tracked = new Set(box.drafts().filter(d => d.status === "pending" && (d.packet.plan || cancelsDayGrade(d)))
       .map(d => d.packet.operation_id));
-    try { await box.flush((packet: GradePacket) => secureGradeOperation(session.token, packet), () => identity()?.scope === session.scope && getToken() === session.token); }
+    let confirmedWrite = false;
+    try {
+      await box.flush(async (packet: GradePacket) => {
+        const receipt = await secureGradeOperation(session.token, packet);
+        confirmedWrite ||= receipt.ok && receipt.operation_id === packet.operation_id &&
+          /^[a-f0-9]{64}$/.test(receipt.input_sha256);
+        return receipt;
+      }, () => identity()?.scope === session.scope && getToken() === session.token);
+    } catch (error) {
+      if (confirmedWrite) notifyScientificRefreshNeeded(session.token);
+      throw error;
+    }
     finally { notify(); }
-    const view = await read(session, box);
+    const view = await read(session, box).catch((error: unknown) => {
+      if (confirmedWrite) notifyScientificRefreshNeeded(session.token);
+      throw error;
+    });
     const rejected = box.drafts().find(d => tracked.has(d.packet.operation_id) && (d.status === "conflict" || d.status === "archived"));
     if (rejected) throw new Error(rejected.message || "لم يتأكد الحفظ؛ بقيت المسودة للمراجعة.");
     return view;

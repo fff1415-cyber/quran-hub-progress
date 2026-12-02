@@ -6,6 +6,7 @@ import type { AcademicCalendar } from "@/lib/academic-context";
 import { formatWeekOptionLabel, getSelectableWeeks } from "@/lib/academic-context";
 import { getToken } from "@/lib/auth-session";
 import { refreshScientificFromCloud } from "@/lib/cloud-sync";
+import { SCIENTIFIC_REFRESH_NEEDED_EVENT } from "@/lib/grade-sync";
 import {
   defaultNewProgram,
   HALAQA_PROGRAMS_CHANGED_EVENT,
@@ -122,26 +123,39 @@ export function TeacherHalaqaProgramsPanel({
     if (!token) return;
     let active = true;
     let running = false;
+    let refreshAgain = false;
     const refresh = async () => {
-      if (!active || running || document.hidden) return;
+      if (!active || document.hidden) return;
+      if (running) {
+        refreshAgain = true;
+        return;
+      }
       running = true;
       try {
         await refreshScientificFromCloud(token);
         if (active) setHistoryStatus("ready");
       } catch { if (active) setHistoryStatus("failed"); }
-      finally { running = false; }
+      finally {
+        running = false;
+        if (active && refreshAgain) {
+          refreshAgain = false;
+          void refresh();
+        }
+      }
     };
     setHistoryStatus("loading");
     void refresh();
     const timer = setInterval(() => void refresh(), 60_000);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
+    window.addEventListener(SCIENTIFIC_REFRESH_NEEDED_EVENT, refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
+      window.removeEventListener(SCIENTIFIC_REFRESH_NEEDED_EVENT, refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [halaqaId]);
@@ -157,9 +171,8 @@ export function TeacherHalaqaProgramsPanel({
     window.addEventListener(HALAQA_PROGRAMS_CHANGED_EVENT, onProgramsChanged);
     window.addEventListener(SCIENTIFIC_GRADES_CHANGED_EVENT, onSciChanged);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === "qshatawi_halaqa_programs_v1" || e.key === "qshatawi_scientific_grades_v1") {
-        refreshPrograms();
-      }
+      if (e.key === "qshatawi_halaqa_programs_v1") refreshPrograms();
+      if (e.key === "qshatawi_scientific_grades_v1") window.dispatchEvent(new Event(SCIENTIFIC_GRADES_CHANGED_EVENT));
     };
     window.addEventListener("storage", onStorage);
     return () => {

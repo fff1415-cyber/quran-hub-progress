@@ -45,6 +45,7 @@ let scientificWrites = 0;
 let deferredProjection = false;
 let failedProjectionReads = 0;
 let conflict = false;
+let waitForProgramTab;
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const scoresFor = (student, week, day) => {
   const rows = scientific.data[2];
@@ -95,6 +96,11 @@ async function run() {
         assert.equal(body.grade_write_protocol, 1);
         const packet = body.value;
         if (!receipts.has(packet.operation_id)) {
+          if (waitForProgramTab && packet.changes.some(change => change.path[0] === "fixture-3")) {
+            await waitForProgramTab;
+            waitForProgramTab = undefined;
+            deferredProjection = true;
+          }
           assert.ok(packet.changes.length <= 100);
           for (const change of packet.changes) {
             const [student, week, scope, day, field] = change.path;
@@ -102,9 +108,13 @@ async function run() {
             grades[student] ??= {};
             grades[student][week] ??= { days: {} };
             const dayGrades = grades[student][week].days[day] ??= {};
+            const previous = dayGrades[field];
             dayGrades[field] = change.next.value;
             versions[JSON.stringify(change.path)] = { direct_version: packet.operation_id, subtree_version: packet.operation_id };
-            if (!scientific.overrides[2]?.[student]?.[week]?.[day]?.[field]) {
+            const overrides = scientific.overrides[2]?.[student]?.[week]?.[day];
+            const cancelled = field === "attendance" && previous === "present" && change.next.value === "";
+            if (cancelled && overrides) overrides[field] = false;
+            if (!overrides?.[field]) {
               const next = change.next.value;
               scoresFor(student, week, day)[field] =
                 ["present", "half", "one", "two", "pass"].includes(next) ? "20" : next === "absent" ? "0" : "";
@@ -227,8 +237,47 @@ async function run() {
     await page.reload();
     await legacyCard.locator('input[value="20"]').waitFor();
     assert.equal(await restore.count(), 0);
+
+    let finishPreparation;
+    waitForProgramTab = new Promise(resolve => { finishPreparation = resolve; });
+    const transferCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "طالب تجربة 3", exact: true }) });
+    const transferAttendance = transferCard.locator("select").first();
+    const programsTab = page.getByRole("tab", { name: "البرامج", exact: true });
+    const preparationTab = page.getByRole("tab", { name: "التحضير", exact: true });
+    const programRow = page.getByRole("row").filter({ has: page.getByText("طالب تجربة 3", { exact: true }) });
+    const programAttendance = programRow.getByRole("cell").nth(1);
+    const programWeeklyTotal = programRow.getByRole("cell").nth(5);
+    const exact = value => new RegExp("^" + value.replace(".", "\\.") + "$");
+    try {
+      await transferAttendance.selectOption("present");
+      await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).searchParams.get("key") === "scientific_grades" && response.ok()),
+        programsTab.click(),
+      ]);
+      await programAttendance.waitFor({ timeout: 8000 });
+      assert.equal(await programAttendance.innerText(), "20", "the other day's confirmed attendance is already counted");
+    } finally {
+      finishPreparation();
+    }
+    await programAttendance.filter({ hasText: exact("40") }).waitFor({ timeout: 8000 });
+    assert.equal(await programWeeklyTotal.innerText(), "40");
+
+    await preparationTab.click();
+    const transferScore = transferCard.locator("input[inputmode=decimal]").first();
+    await transferScore.fill("17.5");
+    await programsTab.click();
+    await programAttendance.filter({ hasText: exact("37.5") }).waitFor({ timeout: 8000 });
+    assert.equal(await programWeeklyTotal.innerText(), "37.5");
+    await page.reload();
+    await programAttendance.filter({ hasText: exact("37.5") }).waitFor({ timeout: 8000 });
+    await preparationTab.click();
+    await transferAttendance.selectOption("");
+    await programsTab.click();
+    await programAttendance.filter({ hasText: exact("20") }).waitFor({ timeout: 8000 });
+    assert.equal(await programWeeklyTotal.innerText(), "20");
+
     assert.deepEqual(errors, []);
-    console.log("PASS: mobile preview, deferred projection retry, digits, manual save/reload/reset, conflict, 101-student bulk attendance, desktop and legacy blank-score recovery");
+    console.log("PASS: grade entry, legacy score recovery, and scientific program totals after immediate tab switch, edit, reload and cancellation");
   } finally { await browser.close(); }
 }
 

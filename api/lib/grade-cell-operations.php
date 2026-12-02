@@ -240,30 +240,35 @@ function grade_cells_project_scientific(PDO $pdo, int $cid, stdClass $grades, ar
         foreach ($updates as $target=>$score) {
             $existing = $store->data->{$group}->{$student}->{$week}->{$day}->{$target} ?? '';
             $override = $store->overrides->{$group}->{$student}->{$week}->{$day} ?? null;
-            $recoverBlankOverride = false;
+            $explicitCancellation = $target===$field && $score===null && $prior[$target]!==null;
+            $clearOverride = false;
             if (($override->{$target} ?? false) === true) {
                 // An old edit could set an override before a numeric score was saved.
                 // Repair only the explicitly recorded, eligible cell.
-                if ($target!==$field || $score===null || !is_string($existing) || trim($existing)!=='') continue;
-                $recoverBlankOverride = true;
+                $recoverBlank = $target===$field && $score!==null && is_string($existing) && trim($existing)==='';
+                if (!$recoverBlank && !$explicitCancellation) continue;
+                $clearOverride = true;
             }
             // An explicit preparation edit uses the teacher's current points.
             // Keep the historical-score guard for indirect attendance cleanup.
-            $explicitScore = $target===$field && ($score!==null ||
-                (($nextPrep===null || $nextPrep==='') && $prior[$target]!==null));
+            $explicitScore = $target===$field && ($score!==null || $explicitCancellation);
             if (!$explicitScore && $existing!=='' && (!is_numeric($existing) || !is_numeric($prior[$target]) ||
                 (float)$existing!==(float)$prior[$target])) continue;
             $next = $score ?? '';
-            if ((string)$existing===$next) continue;
-            $parent = $store;
-            foreach (['data',$group,$student,$week,$day] as $key) {
-                if (!isset($parent->{$key}) || $parent->{$key}===[]) $parent->{$key} = new stdClass();
-                if (!is_object($parent->{$key})) continue 2;
-                $parent = $parent->{$key};
+            if ((string)$existing!==$next) {
+                $parent = $store;
+                foreach (['data',$group,$student,$week,$day] as $key) {
+                    if (!isset($parent->{$key}) || $parent->{$key}===[]) $parent->{$key} = new stdClass();
+                    if (!is_object($parent->{$key})) continue 2;
+                    $parent = $parent->{$key};
+                }
+                $parent->{$target} = $next;
+                $changed = true;
             }
-            $parent->{$target} = $next;
-            if ($recoverBlankOverride) $override->{$target} = false;
-            $changed = true;
+            if ($clearOverride) {
+                $override->{$target} = false;
+                $changed = true;
+            }
         }
     }
     if ($changed) app_state_upsert($pdo,'scientific_grades',$store,app_state_tenant_enabled($pdo)?$cid:null);
