@@ -31,7 +31,7 @@ export type ScientificGradesConfig = {
   defaultScores: ScientificDefaultScores;
 };
 
-export type ScientificDayScores = Partial<Record<ScientificGradeField, string>>;
+export type ScientificDayScores = Partial<Record<ScientificGradeField, string | number | null>>;
 
 export type ScientificScoreCell = { score: string; overridden: boolean };
 export type ScientificScoreLocation = {
@@ -311,8 +311,9 @@ export function isScientificProgramEnabled(config: ScientificGradesConfig): bool
   return !!config.visible && enabledScientificFields(config.fields).length > 0;
 }
 
-export function parseScientificScore(raw: string | undefined): number | null {
-  if (raw === undefined || raw.trim() === "") return null;
+export function parseScientificScore(raw: string | number | null | undefined): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== "string" || raw.trim() === "") return null;
   const n = Number.parseFloat(raw.replace(",", ".").trim());
   return Number.isFinite(n) ? n : null;
 }
@@ -324,7 +325,7 @@ export function getScientificDayScore(
   dayKey: string,
   field: ScientificGradeField,
 ): string {
-  return data[studentId]?.[weekNum]?.[dayKey]?.[field] ?? "";
+  return String(data[studentId]?.[weekNum]?.[dayKey]?.[field] ?? "");
 }
 
 function halaqaDataRoot(store: ScientificGradesStore, halaqaId: number) {

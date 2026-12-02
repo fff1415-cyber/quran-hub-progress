@@ -24,7 +24,10 @@ assert.equal(programs.studentAllProgramsPeriodTotals([p],grades,'S',[1,2]).unres
 assert.equal(programs.studentAllProgramsWeekTotals([p],grades,'S',2).earned,5);
 assert.equal(programs.studentAllProgramsWeekTotals([p],grades,'Z',1).unresolvedSlots,undefined);
 assert.equal(programs.studentAllProgramsWeekTotals([p],grades,'Z',1).earned,0);
-const data={S:{1:{sun:{hifz:'10'},mon:{hifz:'99'},tue:{hifz:'10'},wed:{hifz:'88'}}}};
+const data={S:{1:{sun:{hifz:10},mon:{hifz:'99'},tue:{hifz:'10'},wed:{hifz:'88'}}}};
+assert.equal(science.getScientificDayScore(data,'S',1,'sun','hifz'),'10');
+assert.equal(science.parseScientificScore(0),0);
+assert.equal(science.parseScientificScore(null),null);
 const calendar=load('academic-context').buildAcademicCalendar({id:'term',name:'Fixture',start_date:'2026-11-01',weeks_count:2,working_days:[0,1,2,3,4],excluded_dates:[{date:'2026-11-02'}]},[],new Date('2026-11-03T12:00:00'));
 const days=totals.elapsedProgramDays(calendar,[1]);
 assert.deepEqual(days,{1:['sun','tue']});

@@ -350,6 +350,7 @@ export function ScientificGradeInput({
     <input
       type="text"
       inputMode="decimal"
+      data-scientific-grade-input=""
       value={draft ?? cell.score}
       disabled={disabled || status === "saving"}
       aria-busy={status === "saving"}

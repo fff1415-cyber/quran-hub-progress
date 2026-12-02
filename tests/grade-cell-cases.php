@@ -91,4 +91,10 @@ function blankScientificOverrideCases(PDO $pdo): void
     $save('legacy-blank-clear', ['']);
     check(grade_cells_store($pdo, 1, 'scientific_grades', false)->data->{'17'}->legacy->{'1'}->sun->hifz === '',
         'the recovered score follows a later cancellation');
+    $save('manual-score-cancel', [1 => 'fail']);
+    $science = grade_cells_store($pdo, 1, 'scientific_grades', false);
+    check($science->data->{'17'}->legacy->{'1'}->sun->rabt === '' &&
+        $science->overrides->{'17'}->legacy->{'1'}->sun->rabt === false &&
+        $science->data->{'17'}->legacy->{'1'}->sun->muraja === '20',
+        'explicitly cancelling an earned mark removes only its scientific score and manual override');
 }

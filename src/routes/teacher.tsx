@@ -303,6 +303,13 @@ export function TeacherPage() {
 
   const setView = (next: TeacherTab) => {
     if (halaqa) {
+      if (view === "grades" && next === "programs") {
+        // Radix can select the new tab before the browser blurs the input.
+        const input = document.activeElement;
+        if (input instanceof HTMLInputElement && input.hasAttribute("data-scientific-grade-input")) {
+          input.blur();
+        }
+      }
       navigate({ to: tenantPath("/teacher"), search: { h: halaqa.id, w: selectedWeek ?? undefined, view: next } });
     }
   };
