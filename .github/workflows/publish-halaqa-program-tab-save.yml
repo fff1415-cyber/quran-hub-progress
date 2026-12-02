@@ -1,0 +1,91 @@
+name: Publish scientific program tab save
+on:
+  pull_request:
+    branches: [fix/halaqa-blank-scientific-scores]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ops/publish-halaqa-program-tab-save' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: hostinger-production
+      cancel-in-progress: false
+    env:
+      BASE_RELEASE: 38884a45d864908ec39520a2a7c744b95941713b
+      TARGET_RELEASE: 7c57e96a307795a6ffedb3aa83b90623117d3038
+      INTERMEDIATE_RELEASE: 04f407753d1b698b8bc7e2727b2f733e2adcf73c
+      TARGET_TREE: 765f91b97538b1c23f6405e6fe100aca834b3ffb
+      PUBLISHER_RELEASE: 5ab48714765fede8826313fad341e42b393d2c5b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, ctype
+          ini-values: display_errors=Off
+      - name: Check the pinned release and its scope
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin fix/halaqa-program-tab-save fix/halaqa-program-scientific-sync audit/rollback-preservation
+          test "$(git rev-parse "${TARGET_RELEASE}^")" = "$BASE_RELEASE"
+          test "$(git rev-parse "${TARGET_RELEASE}^{tree}")" = "$TARGET_TREE"
+          test "$(git diff --name-status --no-renames "$BASE_RELEASE" "$TARGET_RELEASE" -- api/)" = $'M\tapi/lib/grade-cell-operations.php'
+          git diff --exit-code "$BASE_RELEASE" "$TARGET_RELEASE" -- public/ database/ .github/ .env.hostinger
+          git worktree add --detach candidate "$TARGET_RELEASE"
+      - name: Verify preparation, program totals and related flows
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund --legacy-peer-deps
+          php -l api/lib/grade-cell-operations.php
+          php -d display_errors=0 tests/stage3-atomic-plan.php
+          printf '%s\n' '#!/bin/sh' 'exec php -d display_errors=0 "$@"' > "$RUNNER_TEMP/qhp-php"
+          chmod 700 "$RUNNER_TEMP/qhp-php"
+          PHP_CMD="$RUNNER_TEMP/qhp-php" node tests/stage2-atomic-sessions.cjs
+          node tests/stage2-atomic-local.cjs
+          node tests/program-points-display.cjs
+          node tests/grade-percentages-calendar.cjs
+          node tests/secretary-attendance.cjs
+          node tests/plan-server-confirmation.cjs
+          npm run build:hostinger
+          npm install --prefix "$RUNNER_TEMP/qhp-browser" playwright@1.65.1 --no-audit --no-fund --ignore-scripts
+          node "$RUNNER_TEMP/qhp-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          QHP_PLAYWRIGHT="$RUNNER_TEMP/qhp-browser/node_modules/playwright" node tests/halaqa-grade-recording.cjs
+      - name: Publish and verify the pinned application release
+        env:
+          DEPLOY_HOST: ${{ secrets.FTP_SERVER }}
+          DEPLOY_USER: ${{ secrets.FTP_USERNAME }}
+          DEPLOY_SSH_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for script in protected-rollback-release.py protected-rollback-release.php grade-release-entry.php; do
+            git show "$PUBLISHER_RELEASE:scripts/$script" > "scripts/$script"
+          done
+          printf '%s\n' "$TARGET_TREE" > scripts/safe-legacy-tree.txt
+          live=$(curl -fsS --max-time 20 --resolve "msht.io:443:$DEPLOY_HOST" "https://msht.io/deploy-sha.txt?program_tab_release=$GITHUB_RUN_ID")
+          case "$live" in
+            "$BASE_RELEASE"|"$INTERMEDIATE_RELEASE") ;;
+            *) echo 'Unexpected live release'; exit 1 ;;
+          esac
+          python3 scripts/protected-rollback-release.py publish "$live" "$TARGET_RELEASE"
+          if ! (
+            shopt -s nullglob
+            teacher_assets=(candidate/dist/client/assets/teacher-*.js)
+            test "${#teacher_assets[@]}" -eq 1 || exit 1
+            chunk="${teacher_assets[0]##*/}"
+            curl -fsS --max-time 25 --resolve "msht.io:443:$DEPLOY_HOST" \
+              "https://msht.io/assets/$chunk" -o "$RUNNER_TEMP/live-halaqa.js" || exit 1
+            cmp "${teacher_assets[0]}" "$RUNNER_TEMP/live-halaqa.js"
+          ); then
+            python3 scripts/protected-rollback-release.py revert "$live" "$TARGET_RELEASE"
+            exit 1
+          fi
