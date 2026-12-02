@@ -238,8 +238,15 @@ function grade_cells_project_scientific(PDO $pdo, int $cid, stdClass $grades, ar
             }
         }
         foreach ($updates as $target=>$score) {
-            if (($store->overrides->{$group}->{$student}->{$week}->{$day}->{$target} ?? false) === true) continue;
             $existing = $store->data->{$group}->{$student}->{$week}->{$day}->{$target} ?? '';
+            $override = $store->overrides->{$group}->{$student}->{$week}->{$day} ?? null;
+            $recoverBlankOverride = false;
+            if (($override->{$target} ?? false) === true) {
+                // An old edit could set an override before a numeric score was saved.
+                // Repair only the explicitly recorded, eligible cell.
+                if ($target!==$field || $score===null || !is_string($existing) || trim($existing)!=='') continue;
+                $recoverBlankOverride = true;
+            }
             // An explicit preparation edit uses the teacher's current points.
             // Keep the historical-score guard for indirect attendance cleanup.
             $explicitScore = $target===$field && ($score!==null ||
@@ -255,6 +262,7 @@ function grade_cells_project_scientific(PDO $pdo, int $cid, stdClass $grades, ar
                 $parent = $parent->{$key};
             }
             $parent->{$target} = $next;
+            if ($recoverBlankOverride) $override->{$target} = false;
             $changed = true;
         }
     }

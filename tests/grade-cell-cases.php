@@ -59,3 +59,36 @@ function gradeCellCases(PDO $pdo):void {
     $many=json_decode(gradeCellRaw($pdo,1,'weekly_tests'),false);check(count(get_object_vars($many))===651&&$many->{'fixture-0'}->zero===0&&$many->{'fixture-650'}->zero===1,'all 651 stored records remain; targeted editing has no 500-item data cap');
     check(!str_contains(gradeCellRaw($pdo,1),'semester_id'),'calendar fencing never stamps historical grade values with a guessed semester');
 }
+
+function blankScientificOverrideCases(PDO $pdo): void
+{
+    $pdo->exec("INSERT INTO students VALUES('legacy',1,17),('untouched',1,17)");
+    app_state_upsert($pdo, 'scientific_grades', json_decode(
+        '{"configs":{"17":{"visible":true,"fields":{"hifz":true,"rabt":true,"muraja":true},"defaultScores":{"hifz":"20","rabt":"20","muraja":"20"}}},'
+        . '"data":{"17":{"legacy":{"1":{"sun":{"rabt":0,"muraja":" "}}}}},'
+        . '"overrides":{"17":{"legacy":{"1":{"sun":{"hifz":true,"rabt":true,"muraja":true}}},"untouched":{"1":{"sun":{"hifz":true}}}}}}',
+        false, 512, JSON_THROW_ON_ERROR
+    ), 1);
+    $paths = array_map(static fn($field) => ['legacy','1','days','sun',$field], ['hifz','rabt','muraja']);
+    $save = static function(string $id, array $values) use($pdo, $paths): void {
+        $capture = grade_cells_capture($pdo, 1, 'grades', $paths);
+        $changes = [];
+        foreach ($values as $index => $value) $changes[] = gradeCellChange($capture, $index, $value);
+        grade_cells_apply($pdo, 1, 'grades', $id, $capture['calendar_context'], $changes);
+    };
+    $save('legacy-blank-record', ['one','pass','fail']);
+    $science = grade_cells_store($pdo, 1, 'scientific_grades', false);
+    $day = $science->data->{'17'}->legacy->{'1'}->sun;
+    $flags = $science->overrides->{'17'}->legacy->{'1'}->sun;
+    check($day->hifz === '20' && $flags->hifz === false, 'confirmed preparation recovers a legacy override without a score');
+    check($day->rabt === 0 && $flags->rabt === true, 'an explicit manual zero survives preparation');
+    check($day->muraja === ' ' && $flags->muraja === true && $science->overrides->{'17'}->untouched->{'1'}->sun->hifz === true,
+        'an ineligible mark and a different student keep their existing values');
+    $save('legacy-blank-eligible', [2 => 'pass']);
+    $science = grade_cells_store($pdo, 1, 'scientific_grades', false);
+    check($science->data->{'17'}->legacy->{'1'}->sun->muraja === '20' &&
+        $science->overrides->{'17'}->legacy->{'1'}->sun->muraja === false, 'eligible preparation recovers a whitespace-only legacy score');
+    $save('legacy-blank-clear', ['']);
+    check(grade_cells_store($pdo, 1, 'scientific_grades', false)->data->{'17'}->legacy->{'1'}->sun->hifz === '',
+        'the recovered score follows a later cancellation');
+}

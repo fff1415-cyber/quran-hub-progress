@@ -26,14 +26,17 @@ const calendar = { known: true, active_semester_id: semester.id };
 const students = Array.from({ length: 101 }, (_, i) => ({
   id: "fixture-" + i, name: "طالب تجربة " + i, halaqa_id: 2, complex_id: 1, level: "1", level_type: "gold",
 }));
-const grades = {};
+const grades = { "fixture-2": { 1: { days: { sun: { hifz: "one" } } } } };
 const scientific = {
   configs: { 2: {
     visible: true, fields: { attendance: true, hifz: true, rabt: true, muraja: true },
     defaultScores: { attendance: { present: "20", absent: "0" }, hifz: "20", rabt: "20", muraja: "20" },
   } },
   data: { 2: { "fixture-1": { 1: { sun: { attendance: "43" } } } } },
-  overrides: { 2: { "fixture-1": { 1: { sun: { attendance: true } } } } },
+  overrides: { 2: {
+    "fixture-1": { 1: { sun: { attendance: true } } },
+    "fixture-2": { 1: { sun: { hifz: true } } },
+  } },
 };
 const receipts = new Map();
 const versions = {};
@@ -203,8 +206,29 @@ async function run() {
     }
     assert.equal(receipts.size, priorReceipts + 2, "navigation must not enqueue preparation writes");
     assert.equal(scientificWrites, 3, "no additional scientific writes from reading or changing views");
+
+    const legacyRow = page.getByRole("row").filter({ has: page.getByText("طالب تجربة 2", { exact: true }) });
+    await legacyRow.getByRole("button", { name: "استعادة الدرجة التلقائية" }).waitFor();
+    await page.getByRole("button", { name: "جوال", exact: true }).click();
+    await page.getByRole("button", { name: "الأحد", exact: true }).click();
+    const legacyCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "طالب تجربة 2", exact: true }) });
+    const legacyScore = legacyCard.locator("input[inputmode=decimal]").nth(1);
+    const restore = legacyCard.getByRole("button", { name: "استعادة الدرجة التلقائية" });
+    await restore.waitFor();
+    assert.equal(await legacyScore.inputValue(), "");
+    assert.equal(await legacyScore.getAttribute("placeholder"), "20");
+    assert.equal(scientificWrites, 3, "the expected grade is visible before an explicit recovery");
+    await restore.click();
+    await legacyCard.locator('input[value="20"]').waitFor();
+    assert.equal(scientific.data[2]["fixture-2"][1].sun.hifz, "20");
+    assert.equal(scientific.overrides[2]["fixture-2"][1].sun.hifz, false);
+    assert.equal(scientificWrites, 4);
+    assert.equal(receipts.size, priorReceipts + 2, "score recovery does not touch the preparation or plan");
+    await page.reload();
+    await legacyCard.locator('input[value="20"]').waitFor();
+    assert.equal(await restore.count(), 0);
     assert.deepEqual(errors, []);
-    console.log("PASS: mobile preview, deferred projection retry, digits, manual save/reload/reset, conflict, 101-student bulk attendance, desktop and tab navigation");
+    console.log("PASS: mobile preview, deferred projection retry, digits, manual save/reload/reset, conflict, 101-student bulk attendance, desktop and legacy blank-score recovery");
   } finally { await browser.close(); }
 }
 

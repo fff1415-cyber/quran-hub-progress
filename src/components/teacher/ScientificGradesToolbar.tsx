@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, FlaskConical, Settings2 } from "lucide-react";
+import { ChevronDown, FlaskConical, RotateCcw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -320,21 +320,25 @@ export function ScientificGradeInput({
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "error">("idle");
   const expected = useRef<typeof cell | null>(null);
-  const preview = !cell.score && !cell.overridden ? autoPreview : "";
+  const preview = String(cell.score).trim() === "" ? autoPreview : "";
+  const canRestore = !disabled && cell.overridden && preview !== "" && draft === null;
   const clearDraft = () => {
     expected.current = null;
     setDraft(null);
     setStatus("idle");
   };
-  const save = async () => {
-    if (draft === null || !expected.current || status === "saving") return;
-    if (draft === expected.current.score && status !== "error") {
+  const save = async (restore = false) => {
+    if (status === "saving" || (restore && !canRestore)) return;
+    const value = restore ? "" : draft;
+    const base = restore ? cell : expected.current;
+    if (value === null || !base) return;
+    if (!restore && value === base.score && status !== "error") {
       clearDraft();
       return;
     }
     setStatus("saving");
     try {
-      await onSave(draft, expected.current);
+      await onSave(value, base);
       clearDraft();
     } catch (error) {
       if ((error as { status?: number } | null)?.status === 409) clearDraft();
@@ -342,7 +346,7 @@ export function ScientificGradeInput({
       toast.error(error instanceof Error ? error.message : "لم يتأكد حفظ الدرجة.");
     }
   };
-  return (
+  const input = (
     <input
       type="text"
       inputMode="decimal"
@@ -360,7 +364,10 @@ export function ScientificGradeInput({
       }}
       onBlur={() => void save()}
       onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Enter") {
+          if (canRestore) void save(true);
+          else event.currentTarget.blur();
+        }
         if (event.key === "Escape") clearDraft();
       }}
       placeholder={draft === null ? preview || "—" : "—"}
@@ -377,5 +384,20 @@ export function ScientificGradeInput({
       )}
       dir="ltr"
     />
+  );
+  return (
+    <span className={canRestore ? "flex items-center justify-center gap-0.5" : "contents"}>
+      {input}
+      {canRestore && <button
+        type="button"
+        aria-label="استعادة الدرجة التلقائية"
+        title="استعادة الدرجة التلقائية"
+        disabled={status === "saving"}
+        onClick={() => void save(true)}
+        className="inline-flex min-h-6 min-w-5 items-center justify-center rounded text-primary hover:bg-primary/10 disabled:opacity-50"
+      >
+        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+      </button>}
+    </span>
   );
 }

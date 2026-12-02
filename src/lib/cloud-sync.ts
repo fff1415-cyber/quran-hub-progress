@@ -572,6 +572,9 @@ export function saveTeacherScientificScore(
     if (getToken() !== token) throw new Error("تغيّرت جلسة حفظ الدرجات العلمية.");
     const current = readScientificScoreCell(cloud, location);
     const next = resolveScientificScoreEdit(cloud, location, value, entry);
+    if (expected.overridden && String(expected.score).trim() === "" && value === "" && next.score === "") {
+      throw new Error("لا توجد درجة تلقائية لهذا التسجيل بعد تحديث البيانات.");
+    }
     const same = (a: ScientificScoreCell, b: ScientificScoreCell) =>
       a.score === b.score && a.overridden === b.overridden;
     const cacheConfirmed = (confirmed: typeof cloud) => {
