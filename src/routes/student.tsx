@@ -1,15 +1,15 @@
 import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { loadHalaqat, loadStudents, loadGrades, type GradesStore } from "@/lib/mock-data";
-import { fetchActiveCalendar, getTodaySemesterDay, type AcademicCalendar } from "@/lib/academic-context";
+import { loadHalaqat, loadStudents, type GradesStore } from "@/lib/mock-data";
+import { getTodaySemesterDay } from "@/lib/academic-context";
 import { syncFromCloud } from "@/lib/cloud-sync";
 import {
-  halaqaWeekAverage,
   semesterDayCompletionReport,
   semesterComponentPercentages,
-  studentWeekOverallPercentage,
   formatOverallPercent,
 } from "@/lib/semester-grading";
+import { buildStudentPortalWeek } from "@/lib/student-portal-week";
+import { useStudentPortalGrades } from "@/hooks/use-student-portal-grades";
 import { fetchStudentPlanSheet } from "@/lib/plans-service";
 import type { StudentPlanSheetData } from "@/lib/plan-types";
 import { AppHeader } from "@/components/AppHeader";
@@ -31,6 +31,8 @@ import { Trophy, Loader2, LogOut } from "lucide-react";
 import { Toaster } from "sonner";
 import { tenantPath } from "@/lib/tenant";
 import { recordStudentEntry } from "@/lib/student-entry-tracking";
+
+const EMPTY_GRADES: GradesStore = {};
 
 function riyadhDate(): string {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -56,8 +58,7 @@ export function StudentPage() {
   const search = useSearch({ strict: false }) as ReturnType<typeof studentValidateSearch>;
   const halaqat = loadHalaqat();
   const students = loadStudents();
-  const [grades, setGrades] = useState<GradesStore>(() => loadGrades());
-  const [gradesReady, setGradesReady] = useState(false);
+  const [rosterReady, setRosterReady] = useState(false);
   const [authMode, setAuthMode] = useState<StudentPortalAuthMode>(() => resolveStudentPortalAuth());
   const [studentId, setStudentId] = useState<string | null>(() => {
     if (resolveStudentPortalAuth() !== "student") return null;
@@ -65,7 +66,9 @@ export function StudentPage() {
   });
   const [planData, setPlanData] = useState<StudentPlanSheetData | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
-  const [calendar, setCalendar] = useState<AcademicCalendar | null>(null);
+  const { calendar, grades: confirmedGrades, refreshFailed } = useStudentPortalGrades(authMode !== "login");
+  const grades = confirmedGrades ?? EMPTY_GRADES;
+  const gradesReady = rosterReady && confirmedGrades !== null;
   const visibility = loadStudentPortalVisibility();
   const visitKey = useRef<string | null>(null);
 
@@ -108,20 +111,9 @@ export function StudentPage() {
       try {
         await syncFromCloud();
       } finally {
-        if (!cancelled) {
-          setGrades(loadGrades());
-          setGradesReady(true);
-        }
+        if (!cancelled) setRosterReady(true);
       }
     })();
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchActiveCalendar(false)
-      .then((cal) => { if (!cancelled) setCalendar(cal); })
-      .catch(() => { if (!cancelled) setCalendar(null); });
     return () => { cancelled = true; };
   }, []);
 
@@ -149,31 +141,10 @@ export function StudentPage() {
 
   const weekNum = calendar?.currentWeekNumber ?? 1;
 
-  const halaqaStats = useMemo(() => {
-    if (!calendar) return halaqat.map((h) => ({ halaqa: h, pct: 0 }));
-    return halaqat.map((h) => {
-      const hs = students.filter((s) => s.halaqaId === h.id);
-      const pct = halaqaWeekAverage(hs, h.isTalqeen, grades, weekNum, calendar);
-      return { halaqa: h, pct };
-    });
-  }, [halaqat, students, grades, calendar, weekNum]);
-
-  const top15 = useMemo(() => {
-    if (!calendar) return [];
-    return students
-      .map((s) => {
-        const h = halaqat.find((x) => x.id === s.halaqaId);
-        if (!h) return null;
-        return {
-          student: s,
-          halaqa: h,
-          pct: studentWeekOverallPercentage(s.id, h.isTalqeen, grades, weekNum, s.levelType, calendar),
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => !!x)
-      .sort((a, b) => b.pct - a.pct)
-      .slice(0, 15);
-  }, [students, halaqat, grades, calendar, weekNum]);
+  const weekly = useMemo(
+    () => calendar ? buildStudentPortalWeek(halaqat, students, grades, calendar) : null,
+    [halaqat, students, grades, calendar],
+  );
 
   const complexFaces = useMemo(() => {
     if (!calendar) return null;
@@ -215,7 +186,7 @@ export function StudentPage() {
       completedDays: completion.completedDays,
       todayStatus,
     };
-  }, [authMode, studentId, students, halaqat, grades, calendar, weekNum]);
+  }, [authMode, studentId, students, halaqat, grades, calendar]);
 
   useEffect(() => {
     if (!studentId || authMode !== "student") {
@@ -272,18 +243,25 @@ export function StudentPage() {
           </button>
         </div>
 
-        {showGeneral && (!calendar || !gradesReady) && (
+        {showGeneral && refreshFailed && (
+          <p role="status" className="glass-card rounded-xl p-3 mb-4 text-sm text-warning">
+            {gradesReady
+              ? "تعذّر تحديث الدرجات. تُعرض آخر نتائج مؤكدة."
+              : "تعذّر تحميل الدرجات. سيُعاد التحقق تلقائيًا."}
+          </p>
+        )}
+        {showGeneral && !refreshFailed && (!calendar || !gradesReady) && (
           <div className="glass-card rounded-2xl p-6 mb-6 flex items-center justify-center gap-2 text-muted-foreground">
             <Loader2 className="w-5 h-5 animate-spin" />
-            جاري تحميل التقويم...
+            جاري تحميل التقويم والدرجات...
           </div>
         )}
 
-        {showGeneral && calendar && gradesReady && (
+        {showGeneral && calendar && gradesReady && weekly && (
           <>
             {(visibility.halaqaWeekly || visibility.dailyComplexAttendance || visibility.complexFaceCounts) && (
               <StudentPortalHalaqaSection
-                halaqaStats={halaqaStats}
+                halaqaStats={weekly.halaqaStats}
                 calendar={calendar}
                 weekNum={weekNum}
                 dailyAttendance={dailyAttendance}
@@ -299,9 +277,10 @@ export function StudentPage() {
                 <h2 className="text-xl font-bold text-primary mb-1 flex items-center gap-2">
                   <Trophy className="w-5 h-5" /> الأوائل في {weekLabel(weekNum)}
                 </h2>
-                <p className="text-xs text-muted-foreground mb-4">أفضل 15 طالباً — نسب هذا الأسبوع</p>
+                <p className="text-xs text-muted-foreground mb-4">أعلى النسب من الدرجات المرصودة هذا الأسبوع</p>
+                {weekly.top15.length === 0 && <p className="text-sm text-muted-foreground">لم تُرصد درجات لهذا الأسبوع بعد.</p>}
                 <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {top15.map((row, i) => (
+                  {weekly.top15.map((row, i) => (
                     <div
                       key={row.student.id}
                       className={`flex items-center justify-between p-3 rounded-lg ${
@@ -319,7 +298,10 @@ export function StudentPage() {
                           <div className="text-xs text-muted-foreground">{row.halaqa.name}</div>
                         </div>
                       </div>
-                      <div className="font-bold gold-text">{formatOverallPercent(row.pct)}</div>
+                      <div className="text-left" dir="ltr">
+                        <div className="font-bold gold-text">{formatOverallPercent(Math.round(row.pct))}</div>
+                        <div className="text-xs text-muted-foreground">{row.earned} / {row.max}</div>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -340,7 +322,7 @@ export function StudentPage() {
           </div>
         )}
 
-        {showPersonal && personal && (
+        {showPersonal && personal && gradesReady && (
           <StudentPortalPersonalSection
             student={personal.s}
             halaqa={personal.h}
