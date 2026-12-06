@@ -5,7 +5,7 @@ import type { AcademicCalendar } from "@/lib/academic-context";
 import type { StudentPlanSheetData } from "@/lib/plan-types";
 import type { StudentPortalVisibility } from "@/lib/student-portal-settings";
 import {
-  studentWeekOverallPercentage,
+  studentCalendarWeekScore,
   type ComponentPercentages,
 } from "@/lib/semester-grading";
 import {
@@ -78,16 +78,11 @@ export function StudentPortalPersonalSection({
     ? faceSummary.rabtActual + faceSummary.murajaActual
     : 0;
   const weekNumber = calendar.currentWeekNumber;
-  const hasWeekRecord = weekNumber > 0 && !!grades[student.id]?.[weekNumber];
-  const weeklyGrade = hasWeekRecord
-    ? studentWeekOverallPercentage(
-        student.id,
-        halaqa.isTalqeen,
-        grades,
-        weekNumber,
-        student.levelType,
-        calendar,
-      )
+  const weekScore = studentCalendarWeekScore(
+    grades[student.id]?.[weekNumber], weekNumber, student.levelType, halaqa.isTalqeen, calendar,
+  );
+  const weeklyGrade = weekScore.recorded && weekScore.max > 0
+    ? Math.round(weekScore.earned * 100 / weekScore.max)
     : null;
 
   const showAny =
@@ -130,7 +125,10 @@ export function StudentPortalPersonalSection({
             {weeklyGrade === null ? (
               <span className="text-sm">لم يُرصد بعد</span>
             ) : (
-              <span className="text-3xl">{weeklyGrade}%</span>
+              <>
+                <div className="text-3xl">{weeklyGrade}%</div>
+                <div className="text-xs text-muted-foreground">{weekScore.earned} / {weekScore.max}</div>
+              </>
             )}
           </div>
         </div>

@@ -22,6 +22,7 @@ const grades = load("semester-grading");
 const weeklyTests = load("weekly-tests");
 const { dayScore, weekPercentage } = load("mock-data");
 const { buildWeeklyReport } = load("weekly-report-history");
+const { buildStudentPortalWeek } = load("student-portal-week");
 const { buildCombinedProgramTotals, elapsedProgramDays } = load("halaqa-program-combined-totals");
 
 const complete = { attendance: "present", hifz: "one", rabt: "pass", muraja: "pass", wajib: false };
@@ -91,4 +92,43 @@ assert.deepEqual([...programTotals([2]).scientificRecordedFields], ["hifz"]);
 assert.equal(programTotals([3]).scientificRecordedFields.size, 0, "missing weeks have no recorded zero");
 assert.equal(programTotals([1, 2]).percent, 75);
 assert.equal(JSON.stringify(scientific), originalScientific);
+
+const rings = [{ id:1, name:"Mixed" }, { id:2, name:"Talqeen", isTalqeen:true }, { id:3, name:"Unrecorded" }];
+const roster = [
+  { id:"G", name:"Gold", halaqaId:1, levelType:"gold" },
+  { id:"J", name:"Late", halaqaId:1, levelType:"gold" },
+  { id:"S", name:"Silver", halaqaId:1, levelType:"silver" },
+  { id:"A", name:"Absent", halaqaId:1, levelType:"gold" },
+  { id:"F", name:"Future", halaqaId:1, levelType:"silver" },
+  { id:"E", name:"Existing empty record", halaqaId:1, levelType:"silver" },
+  { id:"W", name:"Talqeen", halaqaId:2, levelType:"silver" },
+  { id:"X", name:"Unscored activity", halaqaId:3, levelType:"silver" },
+  { id:"O", name:"Unrelated", halaqaId:4, levelType:"gold" },
+];
+const prep = {
+  G:{1:{days:{sun:{attendance:"present"}}}},
+  J:{1:{days:{sun:{attendance:"late"}}}},
+  S:{1:{days:{sun:{...complete,compensationFaces:0.5}}}},
+  A:{1:{days:{sun:{attendance:"absent"}}}},
+  F:{1:{days:{mon:complete}}},
+  E:{1:{days:{sun:{attendance:"",hifz:"",compensationFaces:0}},testRabt:true}},
+  W:{1:{days:{sun:{attendance:"present",wajib:true}}}},
+  X:{1:{days:{sun:{wajib:true}},testMuraja:true}},
+  O:{1:{days:{sun:complete}}},
+};
+const originalPrep = JSON.stringify(prep);
+const { halaqaStats, top15 } = buildStudentPortalWeek(rings, roster, prep, firstDay);
+assert.deepEqual(halaqaStats, [
+  { halaqa:rings[0], studentCount:6, recordedCount:4, earned:93, max:255, pct:37.9 },
+  { halaqa:rings[1], studentCount:1, recordedCount:1, earned:30, max:30, pct:100 },
+  { halaqa:rings[2], studentCount:1, recordedCount:0, earned:0, max:0, pct:null },
+]);
+assert.deepEqual(top15.map(({student}) => student.id), ["S","W","G","J","A"]);
+assert.equal(grades.studentWeekOverallPercentage("G", false, prep, 1, "gold", firstDay), 23);
+assert.equal(grades.halaqaWeekAverage(roster.slice(0,6), false, prep, 1, firstDay), 25.2);
+assert.deepEqual(buildStudentPortalWeek(rings, roster, {}, firstDay).top15, []);
+assert.deepEqual(grades.studentCalendarWeekScore(store.S[1], 1, "gold", false, {...firstDay,operationalDate:"2026-09-19"}), { earned:0,max:0,recorded:false });
+assert.deepEqual(grades.studentCalendarWeekScore({days:{wed:complete}}, 1, "gold", false, calendar), { earned:0,max:195,recorded:false });
+assert.deepEqual(grades.studentCalendarWeekScore(legacyCompensation.S[1], 1, "gold", false, calendar), { earned:105,max:195,recorded:true });
+assert.equal(JSON.stringify(prep), originalPrep);
 console.log("PASS: calendar, holidays, sparse grades, compensation, reports and weekly test rounding; grade inputs unchanged");

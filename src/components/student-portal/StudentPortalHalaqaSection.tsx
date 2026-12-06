@@ -1,16 +1,11 @@
 import type { ReactNode } from "react";
-import type { Halaqa } from "@/lib/mock-data";
 import type { AcademicCalendar } from "@/lib/academic-context";
 import type { ComplexFaceTotals, DailyComplexAttendance } from "@/lib/student-portal-data";
 import { formatFaceCount } from "@/lib/plan-daily-faces";
 import { formatOverallPercent } from "@/lib/semester-grading";
+import type { PortalHalaqaWeek } from "@/lib/student-portal-week";
 import { weekLabel } from "@/lib/arabic-numbers";
 import { BookOpen, Layers, Users } from "lucide-react";
-
-interface HalaqaStat {
-  halaqa: Halaqa;
-  pct: number;
-}
 
 export function StudentPortalHalaqaSection({
   halaqaStats,
@@ -22,7 +17,7 @@ export function StudentPortalHalaqaSection({
   showDailyAttendance,
   showComplexFaces,
 }: {
-  halaqaStats: HalaqaStat[];
+  halaqaStats: PortalHalaqaWeek[];
   calendar: AcademicCalendar;
   weekNum: number;
   dailyAttendance: DailyComplexAttendance | null;
@@ -43,11 +38,13 @@ export function StudentPortalHalaqaSection({
             <BookOpen className="w-5 h-5" /> متوسط الحلقات — {weekLabel(weekNum)}
           </h2>
           <p className="text-xs text-muted-foreground mb-6">
-            نتائج هذا الأسبوع فقط · {calendar.semester?.name ?? "الفصل الحالي"}
+            {calendar.semester
+              ? `الدرجات المرصودة هذا الأسبوع · ${calendar.semester.name}`
+              : "لا يوجد فصل دراسي نشط"}
           </p>
           <div className="flex flex-wrap justify-center gap-x-6 gap-y-5 mx-auto max-w-3xl">
-            {halaqaStats.map(({ halaqa, pct }) => (
-              <Donut key={halaqa.id} pct={pct} label={halaqa.name} />
+            {halaqaStats.map(stat => (
+              <HalaqaGrade key={stat.halaqa.id} stat={stat} />
             ))}
           </div>
         </div>
@@ -129,12 +126,12 @@ function ComplexStatCard({
   );
 }
 
-function Donut({ pct, label }: { pct: number; label: string }) {
+function HalaqaGrade({ stat }: { stat: PortalHalaqaWeek }) {
+  const { halaqa, pct, earned, max, recordedCount, studentCount } = stat;
   const r = 36;
   const c = 2 * Math.PI * r;
-  const dash = (Math.min(pct, 100) / 100) * c;
-  const display = pct % 1 === 0 ? String(Math.round(pct)) : pct.toFixed(1);
-  const gradId = `gold-h-${label.replace(/[^\w\u0600-\u06FF]/g, "")}`;
+  const dash = Math.min(pct ?? 0, 100) * c / 100;
+  const gradId = `gold-h-${halaqa.id}`;
   return (
     <div className="flex flex-col items-center w-[7.5rem]">
       <div className="relative w-24 h-24">
@@ -152,9 +149,19 @@ function Donut({ pct, label }: { pct: number; label: string }) {
             </linearGradient>
           </defs>
         </svg>
-        <div className="absolute inset-0 flex items-center justify-center font-bold text-primary text-sm">{display}%</div>
+        <div className="absolute inset-0 flex items-center justify-center font-bold text-primary text-sm">
+          {pct === null ? "—" : formatOverallPercent(pct)}
+        </div>
       </div>
-      <div className="text-xs text-center text-muted-foreground mt-2 leading-tight">{label}</div>
+      <div className="text-xs font-medium text-primary mt-2 leading-tight">{halaqa.name}</div>
+      {pct === null ? (
+        <div className="text-xs text-muted-foreground mt-1">لم يُرصد بعد</div>
+      ) : (
+        <div className="text-xs text-muted-foreground mt-1">
+          <div>المجموع {earned} من {max}</div>
+          <div>رُصد لـ{recordedCount} من {studentCount}</div>
+        </div>
+      )}
     </div>
   );
 }

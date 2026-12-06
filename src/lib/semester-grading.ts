@@ -51,6 +51,10 @@ export interface DayScoreBreakdown {
   max: number;
 }
 
+export interface WeekScore extends DayScoreBreakdown {
+  recorded: boolean;
+}
+
 const EMPTY_DAY: DayEntry = {
   attendance: "",
   hifz: "",
@@ -132,13 +136,21 @@ function periodWeekScore(
   levelType: Student["levelType"],
   isTalqeen: boolean,
   weights: DailyGradeWeights,
-): DayScoreBreakdown {
+): WeekScore {
   let earned = 0;
   let max = 0;
+  let recorded = false;
   for (const key of elapsedDayKeys) {
-    const part = dayScoreBreakdown(week?.days?.[key], levelType, isTalqeen, weights);
+    const entry = week?.days?.[key];
+    const part = dayScoreBreakdown(entry, levelType, isTalqeen, weights);
     earned += part.earned;
     max += part.max;
+    if (entry) {
+      recorded ||= Boolean(
+        entry.attendance ||
+        (isTalqeen ? entry.wajib : isHifzChecked(entry.hifz) || entry.rabt || entry.muraja),
+      );
+    }
   }
   if (!isTalqeen && week && elapsedDayKeys.length) {
     // Undated legacy bonuses can be attributed only once the working week has elapsed.
@@ -147,8 +159,9 @@ function periodWeekScore(
       ? elapsedDayKeys.reduce((sum, key) => sum + (week.days?.[key]?.compensationFaces ?? 0), 0)
       : elapsedDayKeys.length === workingDayCount ? week.compensationFaces ?? 0 : 0;
     earned += compensationPoints(faces, levelType);
+    recorded ||= faces > 0;
   }
-  return { earned, max };
+  return { earned, max, recorded };
 }
 
 /** Elapsed working days in the active semester up to calendar operational date. */
@@ -479,9 +492,20 @@ export function studentWeekOverallPercentage(
 ): number {
   const week = grades[studentId]?.[weekNum];
   if (!calendar?.semester?.start_date) return weekPercentage(week, isTalqeen, levelType);
-  const { working, elapsed } = calendarWeekDays(calendar, weekNum);
-  const { earned, max } = periodWeekScore(week, working.length, elapsed.map((day) => day.dayKey), levelType, isTalqeen, weights);
+  const { earned, max } = studentCalendarWeekScore(week, weekNum, levelType, isTalqeen, calendar, weights);
   return max > 0 ? Math.round((earned * 100) / max) : 0;
+}
+
+export function studentCalendarWeekScore(
+  week: WeekRecord | undefined,
+  weekNum: number,
+  levelType: Student["levelType"],
+  isTalqeen: boolean,
+  calendar: Pick<AcademicCalendar, "semester" | "operationalDate">,
+  weights: DailyGradeWeights = DEFAULT_DAILY_GRADE_WEIGHTS,
+): WeekScore {
+  const { working, elapsed } = calendarWeekDays(calendar, weekNum);
+  return periodWeekScore(week, working.length, elapsed.map((day) => day.dayKey), levelType, isTalqeen, weights);
 }
 
 /** Component % for a single academic week (current week on portal). */
