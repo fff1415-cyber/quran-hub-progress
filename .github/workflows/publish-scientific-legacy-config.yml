@@ -1,0 +1,84 @@
+name: Publish scientific grade read compatibility
+on:
+  pull_request:
+    branches: [fix/halaqa-program-tab-save]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ops/publish-scientific-legacy-config' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: hostinger-production
+      cancel-in-progress: false
+    env:
+      BASE_RELEASE: 7c57e96a307795a6ffedb3aa83b90623117d3038
+      TARGET_RELEASE: afac028a9aa71aacc00b91181b19bbdbbbebfcec
+      TARGET_TREE: e0a715a17ead3a5c1ae6eeee5cb3bd24c32af305
+      PUBLISHER_RELEASE: 5ab48714765fede8826313fad341e42b393d2c5b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, ctype
+          ini-values: display_errors=Off
+      - name: Check the pinned release and its scope
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin fix/scientific-legacy-config-sync audit/rollback-preservation
+          test "$(git rev-parse "${TARGET_RELEASE}^")" = "$BASE_RELEASE"
+          test "$(git rev-parse "${TARGET_RELEASE}^{tree}")" = "$TARGET_TREE"
+          git diff --exit-code "$BASE_RELEASE" "$TARGET_RELEASE" -- api/ public/ database/ .github/ .env.hostinger
+          git worktree add --detach candidate "$TARGET_RELEASE"
+      - name: Verify preparation, program totals and related flows
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund --legacy-peer-deps
+          php -l api/lib/grade-cell-operations.php
+          php -d display_errors=0 tests/stage3-atomic-plan.php
+          printf '%s\n' '#!/bin/sh' 'exec php -d display_errors=0 "$@"' > "$RUNNER_TEMP/qhp-php"
+          chmod 700 "$RUNNER_TEMP/qhp-php"
+          PHP_CMD="$RUNNER_TEMP/qhp-php" node tests/stage2-atomic-sessions.cjs
+          node tests/stage2-atomic-local.cjs
+          node tests/program-points-display.cjs
+          node tests/grade-percentages-calendar.cjs
+          node tests/secretary-attendance.cjs
+          node tests/plan-server-confirmation.cjs
+          npm run build:hostinger
+          npm install --prefix "$RUNNER_TEMP/qhp-browser" playwright@1.65.1 --no-audit --no-fund --ignore-scripts
+          node "$RUNNER_TEMP/qhp-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          QHP_PLAYWRIGHT="$RUNNER_TEMP/qhp-browser/node_modules/playwright" node tests/halaqa-grade-recording.cjs
+      - name: Publish and verify the pinned application release
+        env:
+          DEPLOY_HOST: ${{ secrets.FTP_SERVER }}
+          DEPLOY_USER: ${{ secrets.FTP_USERNAME }}
+          DEPLOY_SSH_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for script in protected-rollback-release.py protected-rollback-release.php grade-release-entry.php; do
+            git show "$PUBLISHER_RELEASE:scripts/$script" > "scripts/$script"
+          done
+          printf '%s\n' "$TARGET_TREE" > scripts/safe-legacy-tree.txt
+          python3 scripts/protected-rollback-release.py publish "$BASE_RELEASE" "$TARGET_RELEASE"
+          if ! (
+            shopt -s nullglob
+            teacher_assets=(candidate/dist/client/assets/teacher-*.js)
+            test "${#teacher_assets[@]}" -eq 1 || exit 1
+            chunk="${teacher_assets[0]##*/}"
+            curl -fsS --max-time 25 --resolve "msht.io:443:$DEPLOY_HOST" \
+              "https://msht.io/assets/$chunk" -o "$RUNNER_TEMP/live-halaqa.js" || exit 1
+            cmp "${teacher_assets[0]}" "$RUNNER_TEMP/live-halaqa.js"
+          ); then
+            python3 scripts/protected-rollback-release.py revert "$BASE_RELEASE" "$TARGET_RELEASE"
+            exit 1
+          fi
