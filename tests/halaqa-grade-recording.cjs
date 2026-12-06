@@ -26,13 +26,19 @@ const calendar = { known: true, active_semester_id: semester.id };
 const students = Array.from({ length: 101 }, (_, i) => ({
   id: "fixture-" + i, name: "طالب تجربة " + i, halaqa_id: 2, complex_id: 1, level: "1", level_type: "gold",
 }));
-const grades = { "fixture-2": { 1: { days: { sun: { hifz: "one" } } } } };
+const grades = {
+  "fixture-2": { 1: { days: { sun: { hifz: "one" } } } },
+  "fixture-4": { 1: { days: { sun: { hifz: "one" } } } },
+};
 const scientific = {
-  configs: { 2: {
+  configs: { 1: { visible: false }, 2: {
     visible: true, fields: { attendance: true, hifz: true, rabt: true, muraja: true },
     defaultScores: { attendance: { present: "20", absent: "0" }, hifz: "20", rabt: "20", muraja: "20" },
   } },
-  data: { 2: { "fixture-1": { 1: { sun: { attendance: "43" } } } } },
+  data: { 2: {
+    "fixture-1": { 1: { sun: { attendance: "43" } } },
+    "fixture-4": { 1: { sun: { hifz: 18 } } },
+  } },
   overrides: { 2: {
     "fixture-1": { 1: { sun: { attendance: true } } },
     "fixture-2": { 1: { sun: { hifz: true } } },
@@ -148,7 +154,7 @@ async function run() {
       localStorage.setItem("qs_account", "fixture");
       const key = "qshatawi_scientific_grades_v1";
       if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
-        configs: {}, data: { 2: { "fixture-1": { 1: { sun: { attendance: "7" } } } } }, overrides: {},
+        configs: { 1: { visible: false } }, data: { 2: { "fixture-1": { 1: { sun: { attendance: "7" } } } } }, overrides: {},
       }));
     });
     const page = await context.newPage();
@@ -248,6 +254,8 @@ async function run() {
     const programAttendance = programRow.getByRole("cell").nth(1);
     const programWeeklyTotal = programRow.getByRole("cell").nth(5);
     const exact = value => new RegExp("^" + value.replace(".", "\\.") + "$");
+    const storedHifz = page.getByRole("row")
+      .filter({ has: page.getByText("طالب تجربة 4", { exact: true }) }).getByRole("cell").nth(2);
     try {
       await transferAttendance.selectOption("present");
       await Promise.all([
@@ -256,6 +264,7 @@ async function run() {
       ]);
       await programAttendance.waitFor({ timeout: 8000 });
       assert.equal(await programAttendance.innerText(), "20", "the other day's confirmed attendance is already counted");
+      assert.equal(await storedHifz.innerText(), "18", "an older ring without defaults must not hide saved memorization points");
     } finally {
       finishPreparation();
     }
@@ -275,6 +284,8 @@ async function run() {
     await programsTab.click();
     await programAttendance.filter({ hasText: exact("20") }).waitFor({ timeout: 8000 });
     assert.equal(await programWeeklyTotal.innerText(), "20");
+    assert.equal(await storedHifz.innerText(), "18");
+    assert.equal(scientific.configs[1].defaultScores, undefined, "reading must not rewrite another ring's settings");
 
     assert.deepEqual(errors, []);
     console.log("PASS: grade entry, legacy score recovery, and scientific program totals after immediate tab switch, edit, reload and cancellation");

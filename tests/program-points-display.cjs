@@ -12,6 +12,16 @@ function load(name){
 }
 const science=load('scientific-grades'),programs=load('halaqa-programs'),totals=load('halaqa-program-combined-totals');
 const config={visible:true,fields:{attendance:false,hifz:true,rabt:false,muraja:false},defaultScores:{hifz:'10'}};
+const oldConfigs={8:{visible:false},9:{visible:true,fields:{hifz:true},defaultScores:{hifz:20,attendance:5}}};
+const merged=science.mergeScientificGradesStores(
+  {configs:{7:config,...oldConfigs},data:{7:{S:{1:{sun:{hifz:'10'}}}}}},
+  {configs:{7:config,...oldConfigs},data:{7:{S:{1:{sun:{hifz:'20'}}}},9:{T:{1:{mon:{hifz:20}}}}}},
+);
+assert.deepEqual(merged.configs[8].defaultScores,{});
+assert.deepEqual(merged.configs[9].defaultScores,{hifz:'20',attendance:{present:'5'}});
+assert.equal(merged.data[7].S[1].sun.hifz,'20');
+assert.equal(merged.data[9].T[1].mon.hifz,20);
+assert.equal(oldConfigs[9].defaultScores.hifz,20,'maintain the original settings data');
 assert.equal(science.scientificConfigMatches(config,{...config,defaultScores:{hifz:10}}),true);
 assert.equal(science.scientificConfigMatches(config,{...config,defaultScores:{hifz:'11'}}),false);
 assert.equal(science.scientificConfigMatches(config,{...config,fields:{...config.fields,hifz:false}}),false);

@@ -777,16 +777,16 @@ export function isScientificProgramId(id: string): boolean {
 }
 
 function mergeDefaultScores(
-  base: ScientificDefaultScores,
-  overlay: ScientificDefaultScores,
+  base: unknown,
+  overlay: unknown,
 ): ScientificDefaultScores {
-  const out: ScientificDefaultScores = { ...base };
-  if (overlay.hifz?.trim()) out.hifz = overlay.hifz.trim();
-  if (overlay.rabt?.trim()) out.rabt = overlay.rabt.trim();
-  if (overlay.muraja?.trim()) out.muraja = overlay.muraja.trim();
-  const att: ScientificAttendanceScores = { ...(base.attendance ?? {}), ...(overlay.attendance ?? {}) };
-  if (Object.keys(att).length > 0) out.attendance = att;
-  else delete out.attendance;
+  // Older settings can omit points (including for disabled rings) or store numbers.
+  // Normalize each side before merging so one ring never blocks the shared grade read.
+  const baseScores = normalizeDefaultScores(base);
+  const overlayScores = normalizeDefaultScores(overlay);
+  const out = { ...baseScores, ...overlayScores };
+  const attendance = { ...baseScores.attendance, ...overlayScores.attendance };
+  if (Object.keys(attendance).length > 0) out.attendance = attendance;
   return out;
 }
 
