@@ -253,6 +253,7 @@ export function isDayFullyComplete(
 
 export interface SemesterDayCompletionReport {
   overall: number;
+  componentAverage: number;
   components: ComponentPercentages;
   expectedProgress: number;
   completedDays: number;
@@ -290,6 +291,7 @@ export function semesterDayCompletionReport(
 
   const empty: SemesterDayCompletionReport = {
     overall: 0,
+    componentAverage: 0,
     components: { attendance: 0, hifz: 0, muraja: 0, rabt: 0, wajib: 0 },
     expectedProgress,
     completedDays: 0,
@@ -334,8 +336,14 @@ export function semesterDayCompletionReport(
     if (isDayFullyComplete(d, isTalqeen)) fullComplete += 1;
   }
 
+  const achievedComponents = isTalqeen
+    ? attComplete + wajibComplete
+    : attComplete + hifzComplete + rabtComplete + murComplete;
+  const possibleComponents = elapsedDays * (isTalqeen ? 2 : 4);
+
   return {
     overall: ratioPct(fullComplete, totalDays),
+    componentAverage: ratioPct(achievedComponents, possibleComponents),
     components: {
       attendance: ratioPct(attComplete, elapsedDays || totalDays),
       hifz: ratioPct(hifzComplete, elapsedDays || totalDays),

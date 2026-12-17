@@ -82,12 +82,12 @@ export function SemesterBreakdownPopover({
         },
       ];
 
-  const overallClass = overallPercentColorClass(report.overall);
+  const overallClass = overallPercentColorClass(report.componentAverage);
 
   return (
     <div className="inline-flex items-center justify-center gap-0.5 min-w-0">
       <span className={cn("font-bold text-sm", overallClass)}>
-        {formatOverallPercent(report.overall)}
+        {formatOverallPercent(report.componentAverage)}
       </span>
       <Popover>
         <PopoverTrigger asChild>
@@ -136,7 +136,7 @@ export function SemesterBreakdownPopover({
             ))}
           </ul>
           <div className="px-3 py-2 border-t border-border bg-muted/30 text-[9px] text-muted-foreground text-center leading-snug">
-            النسب = أيام الإنجاز ÷ الأيام المنقضية · الأعداد تراكمية من بداية الفصل
+            النسبة الكلية هي متوسط نسب البنود. تُحسب كل نسبة على الأيام الدراسية المنقضية.
           </div>
         </PopoverContent>
       </Popover>

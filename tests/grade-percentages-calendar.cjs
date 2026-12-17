@@ -57,6 +57,36 @@ assert.equal(grades.dayScoreBreakdown({...attendanceOnly,hifz:"half"},"silver",f
 assert.equal(grades.semesterOverallPercentage("S","gold",false,sparse,{...calendar,operationalDate:"2026-09-19"}),0);
 assert.equal(grades.studentWeekOverallPercentage("S",false,store,3,"gold",calendar),0);
 
+const semesterAverageCalendar = {
+  ...calendar,
+  operationalDate: "2026-12-10",
+  semester: {
+    ...calendar.semester,
+    start_date: "2026-09-06",
+    weeks_count: 15,
+    excluded_dates: [{ date: "2026-12-16" }, { date: "2026-12-17" }],
+  },
+};
+const semesterDays = grades.getElapsedSemesterDays(semesterAverageCalendar);
+assert.equal(semesterDays.length, 70);
+assert.equal(grades.getTotalSemesterWorkingDays(semesterAverageCalendar), 73);
+const semesterMarks = { S: {} };
+semesterDays.forEach(({ weekNumber, dayKey }, index) => {
+  const week = semesterMarks.S[weekNumber] ??= { days: {} };
+  week.days[dayKey] = {
+    attendance: index < 58 ? "present" : "",
+    hifz: index < 5 || index === 59 ? "one" : "",
+    rabt: index < 46 ? "pass" : "",
+    muraja: index < 55 ? "pass" : "",
+  };
+});
+const semesterReport = grades.semesterDayCompletionReport("S", false, semesterMarks, semesterAverageCalendar);
+assert.equal(semesterReport.overall, 6.8, "the completion measure remains available for progress views");
+assert.deepEqual(semesterReport.components, { attendance: 82.9, hifz: 8.6, muraja: 78.6, rabt: 65.7, wajib: 0 });
+assert.equal(semesterReport.componentAverage, 58.9, "the total averages all four components before rounding");
+assert.equal(grades.semesterDayCompletionReport("S", true, store, firstDay).componentAverage, 50, "talqeen averages attendance and wajib only");
+assert.equal(grades.semesterDayCompletionReport("S", false, store, {...firstDay,operationalDate:"2026-09-19"}).componentAverage, 0);
+
 const compensation = { S: { 1: { days: {
   sun:{...complete,compensationFaces:0.5}, mon:{...complete,compensationFaces:1},
   wed:{...complete,compensationFaces:2},
